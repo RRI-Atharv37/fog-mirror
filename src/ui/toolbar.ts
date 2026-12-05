@@ -15,6 +15,8 @@ export interface ToolbarHandlers {
 export class Toolbar {
   private readonly el: HTMLElement;
   private hideTimer = 0;
+  private readonly slider: HTMLInputElement;
+  private readonly auto: HTMLInputElement;
 
   constructor(parent: HTMLElement, settings: Settings, handlers: ToolbarHandlers) {
     const slider = h("input", {
@@ -31,8 +33,18 @@ export class Toolbar {
       saveSettings({ brushSize: size, brushAuto: auto.checked });
       handlers.onBrush(size, auto.checked);
     };
+    // While Auto is on the slider only displays the live size.
+    const syncDisabled = (): void => {
+      slider.disabled = auto.checked;
+    };
     slider.addEventListener("input", brushChanged);
-    auto.addEventListener("change", brushChanged);
+    auto.addEventListener("change", () => {
+      syncDisabled();
+      brushChanged();
+    });
+    syncDisabled();
+    this.slider = slider;
+    this.auto = auto;
 
     this.el = parent.appendChild(
       h(
@@ -52,6 +64,10 @@ export class Toolbar {
     document.addEventListener("pointermove", this.wake);
     this.el.addEventListener("focusin", this.wake);
     this.wake();
+  }
+
+  showAutoBrush(radius: number): void {
+    if (this.auto.checked) this.slider.value = String(radius);
   }
 
   private readonly wake = (): void => {

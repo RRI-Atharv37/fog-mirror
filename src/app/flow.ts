@@ -65,6 +65,7 @@ export function startFlow(root: HTMLElement): void {
   let cleanupSceneOverlay: (() => void) | null = null;
   let pushedLegalRoute = false;
   let perception: Promise<PerceptionClient> | null = null;
+  let toolbar: Toolbar | null = null;
 
   function hudLines(): string[] {
     const track = camera?.stream.getVideoTracks()[0];
@@ -82,6 +83,7 @@ export function startFlow(root: HTMLElement): void {
       gpu ? `canvas ${gpu.canvasW}x${gpu.canvasH}` : "canvas -",
       gpu ? `sim ${gpu.simW}x${gpu.simH}` : "sim -",
       gpu ? `scene ${gpu.scene}` : "scene -",
+      gpu ? `brush ${gpu.brushLabel} ${gpu.brushRadius.toFixed(3)}` : "brush -",
       gpu ? `steps/frame ${gpu.stepsPerFrame}` : "steps/frame -",
       gpu ? `sim format ${gpu.simFormat}` : "sim format -",
       gpu ? `view ${gpu.debugView}${gpu.baseline ? " (baseline)" : ""}` : "view -",
@@ -226,6 +228,7 @@ export function startFlow(root: HTMLElement): void {
           scene: loadSettings().scene,
           perception: perception ?? PerceptionClient.create(),
           startPerception: () => PerceptionClient.create(),
+          onAutoBrush: (radius) => toolbar?.showAutoBrush(radius),
         });
         perception = null;
         if (created === null) {
@@ -234,13 +237,14 @@ export function startFlow(root: HTMLElement): void {
           break;
         }
         session = created;
-        const toolbar = new Toolbar(root, loadSettings(), {
+        toolbar = new Toolbar(root, loadSettings(), {
           onScene: openSceneOverlay,
           onCleanGlass: () => created.cleanGlass(),
-          onBrush: () => undefined,
+          onBrush: (size, auto) => created.setBrush(size, auto),
         });
         cleanupScreen = () => {
-          toolbar.dispose();
+          toolbar?.dispose();
+          toolbar = null;
           created.dispose();
           canvas.remove();
           session = null;

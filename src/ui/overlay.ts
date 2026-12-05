@@ -1,13 +1,10 @@
 import { HOLD_MS } from "../input/gestureFsm";
 import type { HandSlot } from "../input/handTracker";
+import { wipeRadius } from "../input/strokes";
 import { videoToMirror, type CoverCrop } from "../media/mirrorSpace";
 import { FACE_LM, type FaceObs } from "../perception/landmarks";
 import { h } from "./dom";
 
-const WIPE_RADIUS_PER_PALM = 0.75;
-const WIPE_RADIUS_BASE = 0.02;
-const WIPE_RADIUS_MIN = 0.05;
-const WIPE_RADIUS_MAX = 0.16;
 const IDLE_RING_PX = 1.5;
 const PEN_RING_PX = 2.5;
 const PEN_DOT_RADIUS_PX = 3;
@@ -48,7 +45,8 @@ const BONES: [number, number][] = [
 
 export interface OverlayInput {
   slots: readonly HandSlot[];
-  brushRadius: number;
+  /** Per slot id, in screen heights. */
+  brushRadii: readonly number[];
   debug: boolean;
   face: FaceObs | null;
   crop: CoverCrop;
@@ -80,7 +78,7 @@ export class Overlay {
       // Held slots fade over the hold window so a lost hand does not pop out.
       const fade = slot.present ? 1 : Math.max(0, 1 - (now - slot.lastSeen) / HOLD_MS);
       const rgb = slot.role === "primary" ? PRIMARY_RGB : SECONDARY_RGB;
-      this.drawCursor(slot, rgb, fade, input.brushRadius, W, H);
+      this.drawCursor(slot, rgb, fade, input.brushRadii[slot.id] ?? 0, W, H);
       if (input.debug && slot.present) this.drawHandDebug(slot, W, H);
     }
     if (input.debug && input.face !== null) this.drawFaceDebug(input.face, input.crop, W, H);
@@ -105,10 +103,7 @@ export class Overlay {
     ctx.save();
     ctx.setLineDash([]);
     if (state === "wipe") {
-      const r = Math.min(
-        Math.max(WIPE_RADIUS_PER_PALM * slot.palmWidth + WIPE_RADIUS_BASE, WIPE_RADIUS_MIN),
-        WIPE_RADIUS_MAX,
-      );
+      const r = wipeRadius(slot.palmWidth);
       ctx.setLineDash(WIPE_DASH_PX);
       ctx.lineWidth = PEN_RING_PX;
       ctx.strokeStyle = `rgb(${rgb} / ${0.8 * fade})`;

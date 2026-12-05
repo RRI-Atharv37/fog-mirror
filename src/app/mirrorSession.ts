@@ -1,6 +1,8 @@
 import { createGl, detectCaps, type GpuCaps } from "../gl/context";
 import { HandTracker } from "../input/handTracker";
 import { PointerInput } from "../input/pointerInput";
+import { autoBrushRadius, StrokeEmitter } from "../input/strokes";
+import { TwoHandDetector } from "../input/twoHand";
 import { computeCrop } from "../media/mirrorSpace";
 import type { PerceptionResult } from "../perception/landmarks";
 import type { PerceptionClient } from "../perception/perceptionClient";
@@ -22,6 +24,10 @@ const DEBUG_FILL_FOG = 0.9;
 const FACE_EVERY = 2;
 const PERCEPTION_WIDTH_PX = 640;
 const STAT_SMOOTHING = 0.1;
+const FOG_ALL_RATE_PER_S = 1.2;
+const FOG_ALL_DURATION_MS = 800;
+// Screen heights; keeps the toolbar slider from being rewritten every frame.
+const AUTO_BRUSH_REPORT_STEP = 0.0005;
 const DEBUG_VIEWS: DebugView[] = ["none", "fog", "water", "oil"];
 
 export interface PerceptionStats {
@@ -43,6 +49,8 @@ export interface MirrorStats extends FrameStats {
   debugView: DebugView;
   baseline: boolean;
   scene: SceneId;
+  brushLabel: "auto" | "slider";
+  brushRadius: number;
   stepsPerFrame: number;
   simFormat: GpuCaps["floatTargets"];
 }
@@ -50,6 +58,7 @@ export interface MirrorStats extends FrameStats {
 export interface MirrorSession {
   setScene(scene: SceneId): void;
   cleanGlass(): void;
+  setBrush(size: number, auto: boolean): void;
   getStats(): MirrorStats;
   dispose(): void;
 }
@@ -60,6 +69,8 @@ export function createMirrorSession(opts: {
   scene: SceneId;
   perception: Promise<PerceptionClient>;
   startPerception: () => Promise<PerceptionClient>;
+  /** Live brush radius of the primary hand while Auto is on. */
+  onAutoBrush: (radius: number) => void;
 }): MirrorSession | null {
   const { canvas, video } = opts;
   let scene = opts.scene;
@@ -72,7 +83,13 @@ export function createMirrorSession(opts: {
   sim.setPreset(PRESETS[scene], true);
   let cleanRequested = false;
   const stamps = new StampQueue();
-  const pointer = new PointerInput(canvas, () => loadSettings().brushSize);
+  const initial = loadSettings();
+  const brush = { size: initial.brushSize, auto: initial.brushAuto };
+  const pointer = new PointerInput(canvas, () => brush.size);
+  const emitters = [new StrokeEmitter(), new StrokeEmitter()];
+  const twoHand = new TwoHandDetector();
+  let fogAllUntil = 0;
+  let reportedAutoBrush = 0;
   const clock = new FrameClock();
   const tracker = new HandTracker();
   const overlay = new Overlay(document.body);
@@ -208,15 +225,37 @@ export function createMirrorSession(opts: {
     }
     const aspect = canvas.width / canvas.height;
     tracker.predict(now);
+    const radii = tracker.slots.map((slot) =>
+      brush.auto ? autoBrushRadius(slot.handScale) : brush.size,
+    );
+    tracker.slots.forEach((slot, i) => {
+      emitters[i]?.emit(slot, radii[i] ?? brush.size, stamps, aspect);
+    });
+    if (twoHand.update(tracker.slots, now, aspect) === "fogAll") {
+      fogAllUntil = now + FOG_ALL_DURATION_MS;
+    }
+    const primary = tracker.slots.findIndex((s) => s.role === "primary" && (s.present || s.held));
+    const primaryRadius = radii[primary];
+    if (
+      brush.auto &&
+      primaryRadius !== undefined &&
+      Math.abs(primaryRadius - reportedAutoBrush) > AUTO_BRUSH_REPORT_STEP
+    ) {
+      reportedAutoBrush = primaryRadius;
+      opts.onAutoBrush(primaryRadius);
+    }
     overlay.draw({
       slots: tracker.slots,
-      brushRadius: loadSettings().brushSize,
+      brushRadii: radii,
       debug: isDebug(),
       face: tracker.lastFace,
       crop: computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
     });
     pointer.emit(stamps, aspect);
-    sim.step(dt, stamps, aspect, { fogAllRate: 0, cleanOil: cleanRequested });
+    sim.step(dt, stamps, aspect, {
+      fogAllRate: now < fogAllUntil ? FOG_ALL_RATE_PER_S : 0,
+      cleanOil: cleanRequested,
+    });
     cleanRequested = false;
     renderer.render(sim.state, {
       crop: computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
@@ -299,12 +338,18 @@ export function createMirrorSession(opts: {
       debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
       baseline,
       scene,
+      brushLabel: brush.auto ? "auto" : "slider",
+      brushRadius: brush.auto ? reportedAutoBrush : brush.size,
       stepsPerFrame: sim?.stepsLastFrame ?? 0,
       simFormat: sim?.format ?? caps.floatTargets,
     }),
     setScene(next) {
       scene = next;
       sim?.setPreset(PRESETS[next], true);
+    },
+    setBrush(size, auto) {
+      brush.size = size;
+      brush.auto = auto;
     },
     cleanGlass() {
       cleanRequested = true;
