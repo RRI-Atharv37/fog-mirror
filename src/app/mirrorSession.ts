@@ -550,7 +550,7 @@ export function createMirrorSession(opts: {
 
   function onKeyDown(event: KeyboardEvent): void {
     if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
-    if (!isDebug() || lost) return;
+    if (!isDebug() || lost || opts.kiosk) return;
     switch (event.key.toLowerCase()) {
       case "l": {
         const ext = gl.getExtension("WEBGL_lose_context");

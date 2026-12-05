@@ -1,16 +1,19 @@
+import { isKiosk } from "./kiosk";
 import { loadSettings, saveSettings } from "./settings";
 
 const listeners = new Set<(on: boolean) => void>();
-let debugOn = loadSettings().debug;
+// An unattended installation must not inherit a debug flag saved by an earlier visit.
+let debugOn = !isKiosk() && loadSettings().debug;
 
 export function isDebug(): boolean {
   return debugOn;
 }
 
-export function setDebug(on: boolean): void {
+/** `persist: false` keeps a one-off `?debug=1` from switching debug on for later visits. */
+export function setDebug(on: boolean, { persist }: { persist: boolean }): void {
   if (on === debugOn) return;
   debugOn = on;
-  saveSettings({ debug: on });
+  if (persist) saveSettings({ debug: on });
   for (const cb of listeners) cb(on);
 }
 
@@ -32,7 +35,9 @@ function isTypingTarget(target: EventTarget | null): boolean {
 }
 
 window.addEventListener("keydown", (event) => {
+  // Any visitor at a kiosk has a keyboard; the overlay and the context-loss key are for us.
+  if (isKiosk()) return;
   if (event.key.toLowerCase() !== "d" || event.ctrlKey || event.metaKey || event.altKey) return;
   if (isTypingTarget(event.target)) return;
-  setDebug(!debugOn);
+  setDebug(!debugOn, { persist: true });
 });
