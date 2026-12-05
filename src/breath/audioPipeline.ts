@@ -47,6 +47,11 @@ export class AudioPipeline {
     return this.ctx.sampleRate;
   }
 
+  /** Starts (or, with null, stops) 0.5 s raw PCM chunks from the worklet on `port`. */
+  attachPcmPort(port: MessagePort | null): void {
+    this.tap.port.postMessage({ type: "pcmPort", port }, port === null ? [] : [port]);
+  }
+
   dispose(): void {
     this.removeUnlock();
     this.tap.port.onmessage = null;
