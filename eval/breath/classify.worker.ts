@@ -1,0 +1,45 @@
+/// <reference lib="webworker" />
+import { AudioClassifier, FilesetResolver } from "@mediapipe/tasks-audio";
+import { pickBreathScores } from "../../src/breath/yamnetClasses";
+
+export interface ClassifyRequest {
+  samples: Float32Array;
+  sampleRate: number;
+  contextS: number;
+  hopS: number;
+}
+export interface WindowScore {
+  endMs: number;
+  maxBreath: number;
+  speech: number;
+}
+
+const scope = self as unknown as DedicatedWorkerGlobalScope;
+
+// The module wasm loader only runs in a worker, so the page classifies here, as the app does.
+const classifier = FilesetResolver.forAudioTasks("/mediapipe/audio", true).then((fileset) =>
+  AudioClassifier.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: "/models/v1/yamnet.tflite" },
+    maxResults: -1,
+  }),
+);
+
+scope.onmessage = (event: MessageEvent<ClassifyRequest>): void => {
+  const { samples, sampleRate, contextS, hopS } = event.data;
+  classifier.then(
+    (c) => {
+      const context = Math.round(sampleRate * contextS);
+      const hop = Math.round(sampleRate * hopS);
+      const scores: WindowScore[] = [];
+      for (let end = context; end <= samples.length; end += hop) {
+        const results = c.classify(samples.subarray(end - context, end), sampleRate);
+        const categories = results.at(-1)?.classifications[0]?.categories ?? [];
+        scores.push({ endMs: (end / sampleRate) * 1000, ...pickBreathScores(categories) });
+      }
+      scope.postMessage({ scores });
+    },
+    (err: unknown) => {
+      scope.postMessage({ error: err instanceof Error ? err.message : String(err) });
+    },
+  );
+};

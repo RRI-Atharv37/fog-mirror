@@ -28,7 +28,7 @@ export default defineConfig(
     languageOptions: { globals: globals.node },
   },
   {
-    files: ["src/**"],
+    files: ["src/**", "eval/**"],
     languageOptions: { globals: globals.browser },
   },
   {

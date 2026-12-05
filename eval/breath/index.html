@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fog Mirror breath detector evaluation</title>
+    <style>
+      body {
+        font:
+          15px/1.5 system-ui,
+          sans-serif;
+        max-width: 60rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+        color: #111;
+      }
+      fieldset {
+        margin: 1rem 0;
+      }
+      label {
+        margin-right: 1rem;
+      }
+      table {
+        border-collapse: collapse;
+        margin: 0.5rem 0 1rem;
+      }
+      th,
+      td {
+        border: 1px solid #bbb;
+        padding: 0.25rem 0.6rem;
+        text-align: right;
+      }
+      th:first-child,
+      td:first-child {
+        text-align: left;
+      }
+      .note {
+        background: #fff6d6;
+        padding: 0.5rem 0.75rem;
+      }
+      #status {
+        font-weight: 600;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Breath detector evaluation</h1>
+    <p class="note">
+      This measures the <strong>audio detectors only</strong>. In the app, the mouth-shape gate
+      further rejects sounds made without breath-like mouth shapes, so the app's false-fog rate is
+      lower than the numbers here.
+    </p>
+    <div id="app"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
