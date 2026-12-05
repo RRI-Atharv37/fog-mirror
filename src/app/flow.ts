@@ -142,6 +142,15 @@ export function startFlow(root: HTMLElement): void {
   });
   if (isDebug()) startHudLoop();
 
+  function stopStream(stream: MediaStream): void {
+    for (const track of stream.getTracks()) track.stop();
+  }
+
+  function releaseCamera(handle: CameraHandle): void {
+    stopStream(handle.stream);
+    handle.video.remove();
+  }
+
   function onCameraError(err: unknown): void {
     if (!(err instanceof CameraError)) throw err;
     switch (err.kind) {
@@ -290,12 +299,15 @@ export function startFlow(root: HTMLElement): void {
       case "cameraEnded": {
         // The microphone stays open, so Retry goes straight back to the mirror.
         if (camera) {
-          for (const track of camera.stream.getTracks()) track.stop();
-          camera.video.remove();
+          releaseCamera(camera);
           camera = null;
         }
         cleanupScreen = renderFatal(screenHost, MESSAGES.cameraEnded, () => {
           openCamera().then((handle) => {
+            if (camera) {
+              releaseCamera(handle);
+              return;
+            }
             camera = handle;
             go(mic ? "calibrating" : "mirror");
           }, onCameraError);
@@ -306,6 +318,13 @@ export function startFlow(root: HTMLElement): void {
         cleanupScreen = renderFatal(screenHost, MESSAGES.noWebgl);
         break;
       case "requestMic":
+        // A Retry after camera loss comes back here with the microphone still open.
+        if (mic?.stream.getAudioTracks()[0]?.readyState === "live") {
+          go("sceneSelect");
+          break;
+        }
+        if (mic) stopStream(mic.stream);
+        mic = null;
         openMicrophone()
           .catch((err: unknown) => {
             debugLog("microphone failed", err);
@@ -351,7 +370,12 @@ export function startFlow(root: HTMLElement): void {
           },
           (err: unknown) => {
             debugLog("audio pipeline failed", err);
+            // Without a pipeline the microphone is unused, so its capture indicator must go off.
+            stopStream(stream);
+            mic = null;
+            micDenied = false;
             go("mirror");
+            showHint("mic", MESSAGES.micDenied, { durationMs: MIC_HINT_MS });
           },
         );
         break;
