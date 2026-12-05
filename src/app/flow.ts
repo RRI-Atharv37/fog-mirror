@@ -76,6 +76,8 @@ export function startFlow(root: HTMLElement): void {
         ? `frame avg/p95 ${gpu.frameMsAvg.toFixed(1)}/${gpu.frameMsP95.toFixed(1)} ms`
         : "frame avg/p95 -",
       gpu ? `canvas ${gpu.canvasW}x${gpu.canvasH}` : "canvas -",
+      gpu ? `sim ${gpu.simW}x${gpu.simH}` : "sim -",
+      gpu ? `view ${gpu.debugView}${gpu.baseline ? " (baseline)" : ""}` : "view -",
       gpu ? `float targets ${gpu.floatTargets}` : "float targets -",
       gpu ? `renderer ${gpu.renderer}` : "renderer -",
       `camera ${cameraLine}`,
