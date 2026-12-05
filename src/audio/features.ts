@@ -10,6 +10,12 @@ const FULL_BAND_HZ: [number, number] = [50, 8000];
 const FLATNESS_BAND_HZ: [number, number] = [150, 6000];
 const PITCH_RANGE_HZ: [number, number] = [80, 400];
 const SPECTRUM_RANGE_HZ: [number, number] = [60, 8000];
+// Voicing ignores everything below the cut and weights the rest with a
+// first-order high-pass power response: a hard cut alone leaves the rumble of a
+// blow as narrow-band noise just above the cut, which autocorrelates like a
+// pitch (IMP-040).
+const VOICING_CUT_HZ = 100;
+const VOICING_HIGH_PASS_HZ = 200;
 // Keeps log() finite on digital silence.
 const SILENCE_EPS = 1e-9;
 const POWER_EPS = 1e-12;
@@ -34,6 +40,7 @@ export class FeatureExtractor {
   private readonly bandEdges = new Uint32Array(BAND_COUNT + 1);
   private readonly lagMin: number;
   private readonly lagMax: number;
+  private readonly acWeight = new Float32Array(AUTOCORR_SIZE / 2 + 1);
 
   constructor(private readonly sampleRate: number) {
     this.binHz = sampleRate / FRAME_SIZE;
@@ -48,6 +55,11 @@ export class FeatureExtractor {
     }
     this.lagMin = Math.floor(sampleRate / PITCH_RANGE_HZ[1]);
     this.lagMax = Math.min(FRAME_SIZE - 1, Math.ceil(sampleRate / PITCH_RANGE_HZ[0]));
+    const cutBin = Math.ceil((VOICING_CUT_HZ * AUTOCORR_SIZE) / sampleRate);
+    for (let k = 0; k < this.acWeight.length; k++) {
+      const ratioSq = ((k * sampleRate) / AUTOCORR_SIZE / VOICING_HIGH_PASS_HZ) ** 2;
+      this.acWeight[k] = k < cutBin ? 0 : ratioSq / (1 + ratioSq);
+    }
   }
 
   compute(frame: Float32Array): BreathFeatures {
@@ -120,29 +132,44 @@ export class FeatureExtractor {
 
   // Autocorrelation through the power spectrum of the zero-padded frame; a
   // strong peak in the pitch range means the sound is periodic, i.e. voiced.
+  // Breath rumble below 100 Hz would otherwise make the zero-lag lobe reach
+  // into the pitch range and read as voiced, so it is removed first, and only
+  // a true local peak counts.
   private voicing(frame: Float32Array, sumSq: number): number {
     if (sumSq <= 0) return 0;
-    const { acRe, acIm } = this;
+    const { acRe, acIm, lagMin, lagMax } = this;
+    let mean = 0;
+    for (let i = 0; i < FRAME_SIZE; i++) mean += frame[i] ?? 0;
+    mean /= FRAME_SIZE;
     for (let i = 0; i < AUTOCORR_SIZE; i++) {
-      acRe[i] = i < FRAME_SIZE ? (frame[i] ?? 0) : 0;
+      acRe[i] = i < FRAME_SIZE ? (frame[i] ?? 0) - mean : 0;
       acIm[i] = 0;
     }
     fftInPlace(acRe, acIm);
     for (let k = 0; k < AUTOCORR_SIZE; k++) {
+      // Bin k and its mirror N-k are the same frequency and get the same weight.
+      const weight = this.acWeight[Math.min(k, AUTOCORR_SIZE - k)] ?? 0;
       const r = acRe[k] ?? 0;
       const i = acIm[k] ?? 0;
-      acRe[k] = r * r + i * i;
+      acRe[k] = (r * r + i * i) * weight;
       acIm[k] = 0;
     }
     ifftInPlace(acRe, acIm);
     const r0 = acRe[0] ?? 0;
     if (r0 <= 0) return 0;
+    // r(lag) sums only FRAME_SIZE - lag products; rescaling removes the bias
+    // that would cap even a pure tone well below 1 at long lags.
+    const unbiased = (lag: number): number => ((acRe[lag] ?? 0) * FRAME_SIZE) / (FRAME_SIZE - lag);
     let best = 0;
-    for (let lag = this.lagMin; lag <= this.lagMax; lag++) {
-      const r = acRe[lag] ?? 0;
-      if (r > best) best = r;
+    let prev = unbiased(lagMin);
+    let cur = unbiased(lagMin + 1);
+    for (let lag = lagMin + 1; lag < lagMax; lag++) {
+      const next = unbiased(lag + 1);
+      if (prev < cur && cur >= next && cur > best) best = cur;
+      prev = cur;
+      cur = next;
     }
-    return best / r0;
+    return Math.min(1, best / r0);
   }
 
   private bands(): Float32Array {
