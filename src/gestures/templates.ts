@@ -9,6 +9,9 @@ const CIRCLE_POINTS = 64;
 const HEART_POINTS = 64;
 const ARC_POINTS = 16;
 const LINE_POINTS = 16;
+// Each heart and "hi" template is also stored tilted by these angles. Circles are skipped: their
+// four start angles already cover a rotated circle.
+const TILTS_DEG = [0, 8, -8, 16, -16];
 
 type Xy = [number, number];
 
@@ -76,29 +79,44 @@ function heartRun(from: number, to: number, id: number, count: number): GestureP
   return out;
 }
 
+// $P is rotation-sensitive by design, and a tracked hand tilts a drawn shape by several degrees.
+function rotatedAboutCentroid(points: GesturePoint[], deg: number): GesturePoint[] {
+  const cx = points.reduce((sum, p) => sum + p.x, 0) / points.length;
+  const cy = points.reduce((sum, p) => sum + p.y, 0) / points.length;
+  const cos = Math.cos((deg * Math.PI) / 180);
+  const sin = Math.sin((deg * Math.PI) / 180);
+  return points.map((p) => ({
+    x: cx + (p.x - cx) * cos - (p.y - cy) * sin,
+    y: cy + (p.x - cx) * sin + (p.y - cy) * cos,
+    id: p.id,
+  }));
+}
+
+function tiltedTemplates(name: string, shape: GesturePoint[]): Template[] {
+  return TILTS_DEG.map((deg) =>
+    makeTemplate(name, deg === 0 ? shape : rotatedAboutCentroid(shape, deg)),
+  );
+}
+
 function heartTemplates(): Template[] {
   const full = Math.PI * 2;
-  const templates: Template[] = [];
+  const shapes: GesturePoint[][] = [];
   // Hearts start at the cleft (t = 0) or the bottom tip (t = pi) and go either way.
   for (const start of [0, Math.PI]) {
     for (const sign of [1, -1]) {
-      templates.push(makeTemplate("heart", heartRun(start, start + sign * full, 0, HEART_POINTS)));
+      shapes.push(heartRun(start, start + sign * full, 0, HEART_POINTS));
     }
   }
   // Two arcs, one per side, as people draw it with two strokes.
-  templates.push(
-    makeTemplate("heart", [
-      ...heartRun(0, Math.PI, 0, HEART_POINTS / 2),
-      ...heartRun(full, Math.PI, 1, HEART_POINTS / 2),
-    ]),
-  );
-  templates.push(
-    makeTemplate("heart", [
-      ...heartRun(Math.PI, 0, 0, HEART_POINTS / 2),
-      ...heartRun(Math.PI, full, 1, HEART_POINTS / 2),
-    ]),
-  );
-  return templates;
+  shapes.push([
+    ...heartRun(0, Math.PI, 0, HEART_POINTS / 2),
+    ...heartRun(full, Math.PI, 1, HEART_POINTS / 2),
+  ]);
+  shapes.push([
+    ...heartRun(Math.PI, 0, 0, HEART_POINTS / 2),
+    ...heartRun(Math.PI, full, 1, HEART_POINTS / 2),
+  ]);
+  return shapes.flatMap((shape) => tiltedTemplates("heart", shape));
 }
 
 // Letter h: stem 0..1 tall at x = 0; shoulder arches from the stem's middle.
@@ -169,8 +187,8 @@ function hiTemplates(): Template[] {
     ),
   ];
   return [
-    makeTemplate("hi", [...letterH(0, false), ...i(2)]),
-    makeTemplate("hi", [...letterH(0, true), ...i(1)]),
+    ...tiltedTemplates("hi", [...letterH(0, false), ...i(2)]),
+    ...tiltedTemplates("hi", [...letterH(0, true), ...i(1)]),
   ];
 }
 
