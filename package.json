@@ -9,10 +9,10 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit -p . && vite build",
+    "build": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.worklet.json && vite build",
     "preview": "vite preview",
     "assets": "node scripts/fetch-assets.mjs",
-    "check": "tsc --noEmit -p . && eslint . --max-warnings 0 && prettier --check .",
+    "check": "tsc --noEmit -p . && tsc --noEmit -p tsconfig.worklet.json && eslint . --max-warnings 0 && prettier --check .",
     "format": "prettier --write ."
   },
   "dependencies": {
@@ -21,6 +21,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
+    "@types/audioworklet": "0.0.103",
     "eslint": "10.16.0",
     "eslint-config-prettier": "10.1.9",
     "globals": "17.15.0",
