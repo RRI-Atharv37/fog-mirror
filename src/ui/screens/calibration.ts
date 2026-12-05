@@ -12,12 +12,19 @@ export function renderCalibration(
   root: HTMLElement,
   pipeline: AudioPipeline,
   onDone: (c: Calibration, peakTest: number | null) => void,
+  quietOnly = false,
 ): () => void {
   const title = h("h1", {}, "Stay quiet for a moment...");
   const bar = h("div", { class: "meter" }, h("div", { class: "meter-fill" }));
   const fill = bar.firstElementChild as HTMLElement;
   const skip = h("button", { type: "button", on: { click: () => finish(true) } }, "Skip");
-  const screen = h("section", { class: "screen" }, title, bar, h("nav", {}, skip));
+  const screen = h(
+    "section",
+    { class: "screen" },
+    title,
+    bar,
+    ...(quietOnly ? [] : [h("nav", {}, skip)]),
+  );
   root.append(screen);
 
   const quiet: BreathFeatures[] = [];
@@ -49,6 +56,10 @@ export function renderCalibration(
       fill.style.width = `${Math.min(1, elapsed / QUIET_MS) * 100}%`;
       if (elapsed >= QUIET_MS) {
         calibration = calibrate(quiet);
+        if (quietOnly) {
+          finish(true);
+          return;
+        }
         scorer = new BlowScorer(calibration);
         title.textContent = "Now blow gently towards the screen.";
         startedAt = now;
@@ -63,7 +74,7 @@ export function renderCalibration(
     rafId = requestAnimationFrame(tick);
   }
   rafId = requestAnimationFrame(tick);
-  skip.focus();
+  if (!quietOnly) skip.focus();
 
   return () => {
     cancelAnimationFrame(rafId);

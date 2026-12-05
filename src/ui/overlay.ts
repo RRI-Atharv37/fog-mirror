@@ -62,6 +62,8 @@ export interface OverlayInput {
   debug: boolean;
   face: FaceObs | null;
   crop: CoverCrop;
+  /** Last recognised gesture, shown in debug whether or not it triggered a reaction. */
+  gesture: { name: string; score: number; second: number; accepted: boolean } | null;
   breath: {
     on: boolean;
     level: number;
@@ -108,6 +110,7 @@ export class Overlay {
     }
     if (input.debug && input.face !== null) this.drawFaceDebug(input.face, input.crop, W, H);
     if (input.debug) this.drawBreathDebug(input.breath, W, H);
+    if (input.debug && input.gesture !== null) this.drawGestureDebug(input.gesture, H);
   }
 
   dispose(): void {
@@ -258,6 +261,20 @@ export class Overlay {
         );
       });
     }
+    ctx.restore();
+  }
+
+  private drawGestureDebug(g: NonNullable<OverlayInput["gesture"]>, H: number): void {
+    const { ctx } = this;
+    ctx.save();
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    ctx.fillStyle = g.accepted ? "rgb(120 255 160 / 0.9)" : "rgb(255 255 255 / 0.9)";
+    ctx.textAlign = "left";
+    ctx.fillText(
+      `gesture ${g.name} ${g.score.toFixed(2)} (next ${g.second.toFixed(2)}) ${g.accepted ? "reaction" : "no reaction"}`,
+      METER_MARGIN_PX,
+      H - METER_MARGIN_PX * 2,
+    );
     ctx.restore();
   }
 

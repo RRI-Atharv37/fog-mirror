@@ -42,6 +42,11 @@ export class PointerInput {
     return this.position;
   }
 
+  /** Where the mouse is writing with the clearing pen, or null. */
+  get penPoint(): Vec2 | null {
+    return this.tool === StampKind.ClearPen ? this.position : null;
+  }
+
   emit(queue: StampQueue, aspect: number): void {
     if (this.position === null) return;
     if (this.breathing) {

@@ -352,3 +352,20 @@ canvas.overlay-canvas {
 .export-panel progress {
   width: 100%;
 }
+
+.kiosk,
+.kiosk * {
+  cursor: none !important;
+}
+
+.kiosk-notice {
+  position: fixed;
+  left: var(--space);
+  bottom: var(--space);
+  z-index: 3;
+  margin: 0;
+  font-size: 0.8rem;
+  color: rgb(255 255 255 / 0.75);
+  text-shadow: 0 0 4px rgb(0 0 0 / 0.8);
+  pointer-events: none;
+}

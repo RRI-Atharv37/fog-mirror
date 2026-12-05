@@ -7,6 +7,10 @@ import type { BlowScorer } from "../breath/blowScore";
 import { BreathFusion, type BreathMode } from "../breath/breathFusion";
 import { MouthTracker } from "../breath/mouth";
 import type { BreathFeatures } from "../audio/features";
+import { acceptedReaction, buildTemplates } from "../gestures/templates";
+import { recognize, type Recognition } from "../gestures/pdollar";
+import { ReactionPlayer } from "../gestures/reactions";
+import { GestureRecorder } from "../gestures/recorder";
 import { HandTracker } from "../input/handTracker";
 import { PointerInput } from "../input/pointerInput";
 import { autoBrushRadius, StrokeEmitter } from "../input/strokes";
@@ -15,6 +19,7 @@ import { computeCrop, type Vec2 } from "../media/mirrorSpace";
 import type { PerceptionResult } from "../perception/landmarks";
 import type { PerceptionClient } from "../perception/perceptionClient";
 import { Renderer, type DebugView } from "../render/renderer";
+import { SteamLayer } from "../render/steam";
 import { PRESETS } from "../sim/presets";
 import { Simulation } from "../sim/simulation";
 import { StampQueue } from "../sim/stamps";
@@ -24,6 +29,7 @@ import type { SettingsRow } from "../ui/settingsPanel";
 import { debugLog, isDebug } from "./debug";
 import { FrameClock, type FrameStats } from "./frameClock";
 import { TierGovernor, TIERS } from "./qualityTiers";
+import { IdleReset } from "./kiosk";
 import { loadSettings, type SceneId, type TierId } from "./settings";
 
 const MAX_PIXEL_RATIO = 1.5;
@@ -49,11 +55,15 @@ const PARALLAX_GAIN = 0.02;
 const HEAD_REST: Vec2 = [0.5, 0.45];
 const PARALLAX_EASE_OUT_S = 0.5;
 const DROPLETS_ENABLED = new URLSearchParams(location.search).get("droplets") !== "0";
+// A face frame arrives every few perception frames; this bridges the gaps.
+const KIOSK_PRESENT_GRACE_MS = 1000;
 const DEBUG_VIEWS: DebugView[] = ["none", "fog", "water", "oil"];
 
 /** Rows of the toolbar settings panel; later sprints add theirs here. */
 export const SETTINGS_ROWS: SettingsRow[] = [
   { id: "parallax", label: "Parallax", kind: "switch" },
+  { id: "steam", label: "Steam", kind: "switch" },
+  { id: "gestureReactions", label: "Drawing reactions", kind: "switch" },
   {
     id: "tierOverride",
     label: "Quality",
@@ -133,6 +143,8 @@ export function createMirrorSession(opts: {
   onBreathMode: (mode: BreathMode) => void;
   /** The camera track ended (unplugged or revoked); the owner shows a retry screen. */
   onCameraEnded: () => void;
+  /** Installation mode: no time-lapse sampling, and the glass resets when nobody is there. */
+  kiosk: boolean;
 }): MirrorSession | null {
   const { canvas, video } = opts;
   let scene = opts.scene;
@@ -141,6 +153,7 @@ export function createMirrorSession(opts: {
   const { gl } = created;
   let caps = created.caps;
   let renderer: Renderer | null = new Renderer(gl);
+  let steam: SteamLayer | null = new SteamLayer(gl);
   let sim: Simulation | null = new Simulation(gl, caps);
   sim.setPreset(PRESETS[scene], true);
   let cleanRequested = false;
@@ -161,6 +174,11 @@ export function createMirrorSession(opts: {
   const pointer = new PointerInput(canvas, () => brush.size);
   const emitters = [new StrokeEmitter(), new StrokeEmitter()];
   const twoHand = new TwoHandDetector();
+  const gestureRecorder = new GestureRecorder();
+  const gestureTemplates = buildTemplates();
+  const reactions = new ReactionPlayer();
+  const idleReset = new IdleReset();
+  let lastGesture: (Recognition & { accepted: boolean }) | null = null;
   const fusion = new BreathFusion();
   const mouth = new MouthTracker();
   let reportedMode: BreathMode | null = null;
@@ -396,8 +414,31 @@ export function createMirrorSession(opts: {
       debug: isDebug(),
       face: tracker.lastFace,
       crop: computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
+      gesture: lastGesture,
     });
     pointer.emit(stamps, aspect);
+    if (loadSettings().gestureReactions) {
+      const penSlot = tracker.slots.find(
+        (s) => s.role === "primary" && s.present && !s.held && s.fsm.state === "pen",
+      );
+      gestureRecorder.feed(penSlot?.predicted ?? pointer.penPoint, now, aspect);
+      const gesture = gestureRecorder.poll(now);
+      if (gesture !== null) {
+        const result = recognize(gesture.points, gestureTemplates);
+        const reaction = acceptedReaction(result);
+        lastGesture = result === null ? null : { ...result, accepted: reaction !== null };
+        debugLog("gesture", result?.name, result?.score, reaction);
+        if (reaction !== null && !reactions.busy)
+          reactions.start(reaction, gesture.bbox, now, aspect);
+      }
+      reactions.emit(stamps, now, aspect);
+    } else {
+      gestureRecorder.reset();
+    }
+    if (opts.kiosk && idleReset.update(now - presentAt < KIOSK_PRESENT_GRACE_MS, now)) {
+      cleanRequested = true;
+      sim.setPreset(PRESETS[scene], true);
+    }
     sim.step(dt, stamps, aspect, {
       fogAllRate: now < fogAllUntil ? FOG_ALL_RATE_PER_S : 0,
       cleanOil: cleanRequested,
@@ -422,13 +463,17 @@ export function createMirrorSession(opts: {
       time: now / 1000,
       encode: sim.encode,
     });
+    if (scene === "shower" && spec.steam && steam !== null && loadSettings().steam) {
+      steam.update(dt);
+      steam.draw(aspect);
+    }
     if (stillRequests.length > 0) {
       const waiting = stillRequests;
       stillRequests = [];
       const png = captureStill(canvas);
       for (const request of waiting) png.then(request.resolve, request.reject);
     }
-    if (!document.hidden) timelapse.sample(now);
+    if (!document.hidden && !opts.kiosk) timelapse.sample(now);
   }
 
   function onContextLost(event: Event): void {
@@ -437,6 +482,7 @@ export function createMirrorSession(opts: {
     lost = true;
     cancelAnimationFrame(rafId);
     renderer = null;
+    steam = null;
     sim = null;
     showHint("gl-lost", "Graphics reset, restoring...");
     debugLog("webgl context lost");
@@ -445,6 +491,7 @@ export function createMirrorSession(opts: {
   function onContextRestored(): void {
     caps = detectCaps(gl);
     renderer = new Renderer(gl);
+    steam = new SteamLayer(gl);
     sim = new Simulation(gl, caps);
     sim.setPreset(PRESETS[scene], true);
     if (caps.floatTargets === "rgba8") governor.setCeiling("medium");
@@ -586,6 +633,8 @@ export function createMirrorSession(opts: {
       pointer.dispose();
       renderer?.dispose();
       renderer = null;
+      steam?.dispose();
+      steam = null;
       sim?.dispose();
       sim = null;
     },

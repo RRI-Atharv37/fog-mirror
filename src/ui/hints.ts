@@ -1,3 +1,4 @@
+import { isKiosk } from "../app/kiosk";
 import { h } from "./dom";
 
 interface HintOptions {
@@ -27,6 +28,8 @@ export function hideHint(id: string): void {
 }
 
 export function showHint(id: string, text: string, opts: HintOptions = {}): void {
+  // Nobody at an installation can act on a hint; fatal screens are separate.
+  if (isKiosk()) return;
   hideHint(id);
   const el = h("div", { class: "hint" }, h("span", {}, text));
   if (opts.action) {

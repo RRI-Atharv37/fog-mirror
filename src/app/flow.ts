@@ -15,6 +15,7 @@ import { flashScreen } from "../ui/flash";
 import { openExportPanel } from "../ui/screens/exportPanel";
 import { Toolbar } from "../ui/toolbar";
 import { debugLog, isDebug, onDebugChange } from "./debug";
+import { isKiosk } from "./kiosk";
 import { PerceptionClient } from "../perception/perceptionClient";
 import { createMirrorSession, SETTINGS_ROWS, type MirrorSession } from "./mirrorSession";
 import { loadSettings, saveSettings } from "./settings";
@@ -40,6 +41,8 @@ const BLOW_TEST_MIN_LIKELIHOOD = 0.3;
 const WEAK_MIC_OFFSET_STEP_DB = 4;
 const MIN_LEVEL_OFFSET_DB = 1;
 const NOISY_FLOOR_DB = -35;
+
+const KIOSK_NOTICE = "Processed on this device. Nothing is recorded.";
 
 const MESSAGES = {
   noWebgl:
@@ -250,6 +253,10 @@ export function startFlow(root: HTMLElement): void {
     const retry = (): void => go("requestCamera");
     switch (state) {
       case "landing":
+        if (isKiosk()) {
+          go("requestCamera");
+          break;
+        }
         cleanupScreen = renderLanding(screenHost, {
           settings: loadSettings(),
           onStart: () => go("requestCamera"),
@@ -312,6 +319,10 @@ export function startFlow(root: HTMLElement): void {
         // ready by the time the mirror appears.
         perception ??= PerceptionClient.create();
         perception.catch(debugLog);
+        if (isKiosk()) {
+          go(mic ? "calibrating" : "mirror");
+          break;
+        }
         cleanupScreen = renderSceneSelect(screenHost, (scene) => {
           saveSettings({ scene });
           go(mic ? "calibrating" : "mirror");
@@ -325,10 +336,15 @@ export function startFlow(root: HTMLElement): void {
         }
         AudioPipeline.create(stream).then(
           (pipeline) => {
-            cleanupScreen = renderCalibration(screenHost, pipeline, (c, peak) => {
-              audio = { pipeline, scorer: new BlowScorer(applyBlowTest(c, peak)) };
-              go("mirror");
-            });
+            cleanupScreen = renderCalibration(
+              screenHost,
+              pipeline,
+              (c, peak) => {
+                audio = { pipeline, scorer: new BlowScorer(applyBlowTest(c, peak)) };
+                go("mirror");
+              },
+              isKiosk(),
+            );
           },
           (err: unknown) => {
             debugLog("audio pipeline failed", err);
@@ -354,6 +370,7 @@ export function startFlow(root: HTMLElement): void {
           audio,
           onBreathMode: (mode) => toolbar?.setBreathMode(mode),
           onCameraEnded: () => go("cameraEnded"),
+          kiosk: isKiosk(),
         });
         perception = null;
         if (created === null) {
@@ -363,19 +380,22 @@ export function startFlow(root: HTMLElement): void {
         }
         session = created;
         created.recorder.onLimit = () => toggleRecording(created);
-        toolbar = new Toolbar(root, loadSettings(), {
-          onScene: openSceneOverlay,
-          onCleanGlass: () => created.cleanGlass(),
-          onBrush: (size, auto) => created.setBrush(size, auto),
-          onCapture: () => capturePng(created),
-          onRecord: () => toggleRecording(created),
-          onTimelapse: () => openTimelapsePanel(created),
-          recordSupported: created.recorder.supported,
-          onSetting: (patch) => {
-            if (patch.tierOverride !== undefined) created.setTierOverride(patch.tierOverride);
-          },
-          settingsRows: SETTINGS_ROWS,
-        });
+        // An installation has no controls and no capture path at all.
+        toolbar = isKiosk()
+          ? null
+          : new Toolbar(root, loadSettings(), {
+              onScene: openSceneOverlay,
+              onCleanGlass: () => created.cleanGlass(),
+              onBrush: (size, auto) => created.setBrush(size, auto),
+              onCapture: () => capturePng(created),
+              onRecord: () => toggleRecording(created),
+              onTimelapse: () => openTimelapsePanel(created),
+              recordSupported: created.recorder.supported,
+              onSetting: (patch) => {
+                if (patch.tierOverride !== undefined) created.setTierOverride(patch.tierOverride);
+              },
+              settingsRows: SETTINGS_ROWS,
+            });
         cleanupScreen = () => {
           toolbar?.dispose();
           toolbar = null;
@@ -408,5 +428,9 @@ export function startFlow(root: HTMLElement): void {
     syncLegal();
   });
   syncLegal();
+  if (isKiosk()) {
+    document.documentElement.classList.add("kiosk");
+    root.append(h("p", { class: "kiosk-notice" }, KIOSK_NOTICE));
+  }
   go(hasWebgl2() ? "landing" : "noWebgl");
 }
