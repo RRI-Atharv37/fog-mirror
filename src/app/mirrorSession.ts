@@ -11,7 +11,7 @@ import type { BreathFeatures } from "../audio/features";
 import { acceptedReaction, buildTemplates } from "../gestures/templates";
 import { recognize, type Recognition } from "../gestures/pdollar";
 import { ReactionPlayer } from "../gestures/reactions";
-import { GestureRecorder } from "../gestures/recorder";
+import { GestureRecorder, type RecordedGesture } from "../gestures/recorder";
 import { HandTracker } from "../input/handTracker";
 import { PointerInput } from "../input/pointerInput";
 import { autoBrushRadius, StrokeEmitter } from "../input/strokes";
@@ -489,6 +489,24 @@ export function createMirrorSession(opts: {
     }
   }
 
+  // Matching is a few hundred thousand distance evaluations: it runs after the frame that
+  // ended the gesture, not inside it.
+  function recognizeLater(gesture: RecordedGesture, aspect: number): void {
+    setTimeout(() => {
+      if (disposed || !loadSettings().gestureReactions) return;
+      const result = recognize(gesture.points, gestureTemplates);
+      const reaction = acceptedReaction(result);
+      lastGesture = result === null ? null : { ...result, accepted: reaction !== null };
+      debugLog("gesture", result?.name, result?.score, result?.second, reaction);
+      if (reaction !== null && !reactions.busy) {
+        reactions.start(reaction, gesture.bbox, performance.now(), aspect, {
+          shower: scene === "shower",
+          droplets: TIERS[tier].droplets && DROPLETS_ENABLED,
+        });
+      }
+    }, 0);
+  }
+
   function frame(now: number): void {
     rafId = requestAnimationFrame(frame);
     const dt = clock.tick(now);
@@ -580,17 +598,11 @@ export function createMirrorSession(opts: {
       );
       gestureRecorder.feed(penSlot?.predicted ?? pointer.penPoint, now, aspect);
       const gesture = gestureRecorder.poll(now);
-      if (gesture !== null) {
-        const result = recognize(gesture.points, gestureTemplates);
-        const reaction = acceptedReaction(result);
-        lastGesture = result === null ? null : { ...result, accepted: reaction !== null };
-        debugLog("gesture", result?.name, result?.score, reaction);
-        if (reaction !== null && !reactions.busy)
-          reactions.start(reaction, gesture.bbox, now, aspect);
-      }
+      if (gesture !== null) recognizeLater(gesture, aspect);
       reactions.emit(stamps, now, aspect);
     } else {
       gestureRecorder.reset();
+      reactions.cancel();
     }
     if (opts.kiosk && idleReset.update(now - presentAt < KIOSK_PRESENT_GRACE_MS, now)) {
       cleanRequested = true;

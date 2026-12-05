@@ -12,7 +12,11 @@ const HEART_PULSE_STARTS_S = [0.8, 1.2];
 const HEART_PULSE_S = 0.15;
 const HEART_PULSE_POINTS = 8;
 const HEART_PULSE_SIGMA = 0.03;
-const HEART_PULSE_RATE_PER_S = 1.2;
+const HEART_PULSE_RATE_PER_S = 4.0;
+// The pen draws the outline once, but evaporation and diffusion erase one pass within about a
+// second, so the whole outline is laid down again every frame until this time.
+const HEART_HOLD_END_S = 2.4;
+const HEART_HOLD_STRENGTH_PER_S = 1.5;
 
 const SMILEY_OFFSET_SIZES = 1.0;
 const SMILEY_RADIUS_PER_SIZE = 0.5;
@@ -33,15 +37,22 @@ const WATER_BEADS = 12;
 const WATER_AREA_PER_RADIUS = 0.8;
 const WATER_RADIUS = 0.008;
 const WATER_STRENGTH = 0.9;
+// Without droplet shading a water stamp is nearly invisible, so the beads are also drawn as
+// small clear dots, kept for a while because the fog diffuses back into a single dot.
+const BEAD_DOT_RADIUS = 0.012;
+const BEAD_DOT_STRENGTH = 0.95;
+const BEAD_DOT_HOLD_S = 2.0;
 
-const REACTION_END_S: Record<ReactionName, number> = {
-  heart: Math.max(...HEART_PULSE_STARTS_S) + HEART_PULSE_S,
-  hi: SMILEY_FACE_END_S,
-  circle: 0,
-};
+/** What the current scene and quality tier can show. */
+export interface ReactionLook {
+  /** Steam scene: fog on fog cannot show, so the heart is cleared out of it instead. */
+  shower: boolean;
+  droplets: boolean;
+}
 
 interface Playing {
   name: ReactionName;
+  look: ReactionLook;
   bbox: RecordedGesture["bbox"];
   startedAt: number;
   lastT: number;
@@ -125,9 +136,21 @@ export class ReactionPlayer {
     return this.playing !== null;
   }
 
-  start(name: ReactionName, bbox: RecordedGesture["bbox"], now: number, aspect: number): void {
+  /** Drops a running reaction, so switching reactions off never leaves one to resume late. */
+  cancel(): void {
+    this.playing = null;
+  }
+
+  start(
+    name: ReactionName,
+    bbox: RecordedGesture["bbox"],
+    now: number,
+    aspect: number,
+    look: ReactionLook,
+  ): void {
     this.playing = {
       name,
+      look,
       bbox,
       startedAt: now,
       lastT: -Infinity,
@@ -147,22 +170,38 @@ export class ReactionPlayer {
     const t = (now - p.startedAt) / 1000;
     if (p.name === "heart") this.emitHeart(queue, p, t, aspect);
     else if (p.name === "hi") this.emitSmiley(queue, p, t, aspect);
-    else this.emitCircle(queue, p);
+    else this.emitCircle(queue, p, t);
     p.lastT = t;
-    if (t >= REACTION_END_S[p.name]) this.playing = null;
+    if (t >= reactionEndS(p)) this.playing = null;
   }
 
   private emitHeart(queue: StampQueue, p: Playing, t: number, aspect: number): void {
-    pushPolylineSpan(
-      queue,
-      StampKind.FogPen,
-      p.outline,
-      clamp01(p.lastT / HEART_DRAW_S),
-      clamp01(t / HEART_DRAW_S),
-      HEART_PEN_RADIUS,
-      HEART_PEN_STRENGTH_PER_S,
-      aspect,
-    );
+    const kind = p.look.shower ? StampKind.ClearPen : StampKind.FogPen;
+    const drawing = p.lastT < HEART_DRAW_S;
+    if (drawing) {
+      pushPolylineSpan(
+        queue,
+        kind,
+        p.outline,
+        clamp01(p.lastT / HEART_DRAW_S),
+        clamp01(t / HEART_DRAW_S),
+        HEART_PEN_RADIUS,
+        p.look.shower ? SMILEY_PEN_STRENGTH : HEART_PEN_STRENGTH_PER_S,
+        aspect,
+      );
+    }
+    if (t >= HEART_DRAW_S && t < HEART_HOLD_END_S) {
+      pushPolylineSpan(
+        queue,
+        kind,
+        p.outline,
+        0,
+        1,
+        HEART_PEN_RADIUS,
+        p.look.shower ? SMILEY_PEN_STRENGTH : HEART_HOLD_STRENGTH_PER_S,
+        aspect,
+      );
+    }
     for (const start of HEART_PULSE_STARTS_S) {
       if (t < start || t > start + HEART_PULSE_S) continue;
       for (let k = 0; k < HEART_PULSE_POINTS; k++) {
@@ -231,16 +270,28 @@ export class ReactionPlayer {
     );
   }
 
-  // One shot: the reaction ends in the same emit call, so no repeat guard is needed.
-  private emitCircle(queue: StampQueue, p: Playing): void {
+  private emitCircle(queue: StampQueue, p: Playing, t: number): void {
+    // Water adds up, so it is deposited once.
+    if (p.lastT === -Infinity) {
+      for (const bead of p.beads) {
+        queue.push({
+          kind: StampKind.Water,
+          p0: bead,
+          p1: bead,
+          radius: WATER_RADIUS,
+          strength: WATER_STRENGTH,
+        });
+      }
+    }
+    if (p.look.droplets || t >= BEAD_DOT_HOLD_S) return;
     for (const bead of p.beads) {
-      queue.push({
-        kind: StampKind.Water,
-        p0: bead,
-        p1: bead,
-        radius: WATER_RADIUS,
-        strength: WATER_STRENGTH,
-      });
+      pushSegment(queue, StampKind.ClearPen, bead, bead, BEAD_DOT_RADIUS, BEAD_DOT_STRENGTH, 1);
     }
   }
+}
+
+function reactionEndS(p: Playing): number {
+  if (p.name === "heart") return Math.max(...HEART_PULSE_STARTS_S, HEART_HOLD_END_S);
+  if (p.name === "hi") return SMILEY_FACE_END_S;
+  return p.look.droplets ? 0 : BEAD_DOT_HOLD_S;
 }
