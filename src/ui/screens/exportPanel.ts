@@ -86,6 +86,24 @@ export function openExportPanel(root: HTMLElement, opts: ExportPanelOptions): ()
     const mine = token;
     revokePreview();
     body.replaceChildren();
+    if (!timelapse.isActive && timelapse.frameCount === 0) {
+      const start = h(
+        "button",
+        {
+          type: "button",
+          class: "primary",
+          on: {
+            click: () => {
+              timelapse.start();
+              showTimelapse(format);
+            },
+          },
+        },
+        "Start recording a time-lapse",
+      );
+      body.append(h("div", { class: "export-actions" }, start));
+      return;
+    }
     if (timelapse.frameCount < MIN_FRAMES) {
       body.append(h("p", {}, "Nothing recorded yet. Keep using the mirror and come back."));
       return;
@@ -130,6 +148,7 @@ export function openExportPanel(root: HTMLElement, opts: ExportPanelOptions): ()
                 on: {
                   click: () => {
                     timelapse.reset();
+                    timelapse.start();
                     showTimelapse(format);
                   },
                 },

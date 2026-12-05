@@ -19,9 +19,15 @@ export class Timelapse {
   // convertToBlob calls resolve in any order; chaining keeps frames in time order.
   private tail: Promise<unknown> = Promise.resolve();
   private generation = 0;
+  // Frames of the user's face are kept only after they ask for a time-lapse.
+  private active = false;
 
   constructor(source: HTMLCanvasElement) {
     this.source = source;
+  }
+
+  get isActive(): boolean {
+    return this.active;
   }
 
   get frameCount(): number {
@@ -34,6 +40,7 @@ export class Timelapse {
 
   /** Call in the same task right after the composite draw; the drawing buffer is not preserved. */
   sample(now: number): void {
+    if (!this.active) return;
     if (now - this.lastSampleAt < this.intervalMs || this.source.width === 0) return;
     this.lastSampleAt = now;
     const height = Math.max(
@@ -51,7 +58,14 @@ export class Timelapse {
     });
   }
 
+  start(): void {
+    this.active = true;
+    this.lastSampleAt = Number.NEGATIVE_INFINITY;
+  }
+
+  /** Drops every frame and stops sampling until the next start(). */
   reset(): void {
+    this.active = false;
     this.generation += 1;
     this.frames = [];
     this.intervalMs = START_INTERVAL_MS;
