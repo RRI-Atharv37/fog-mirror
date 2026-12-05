@@ -1,6 +1,9 @@
 /// <reference lib="webworker" />
+import { blockCrossOriginFetch } from "../perception/blockCrossOrigin";
 import { AudioClassifier, FilesetResolver } from "@mediapipe/tasks-audio";
 import { pickBreathScores } from "./yamnetClasses";
+
+blockCrossOriginFetch();
 
 export type YamnetToWorker = { type: "init"; port: MessagePort; sampleRate: number };
 export type YamnetFromWorker =

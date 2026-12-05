@@ -1,6 +1,9 @@
 /// <reference lib="webworker" />
+import { blockCrossOriginFetch } from "../../src/perception/blockCrossOrigin";
 import { AudioClassifier, FilesetResolver } from "@mediapipe/tasks-audio";
 import { pickBreathScores } from "../../src/breath/yamnetClasses";
+
+blockCrossOriginFetch();
 
 export interface ClassifyRequest {
   samples: Float32Array;

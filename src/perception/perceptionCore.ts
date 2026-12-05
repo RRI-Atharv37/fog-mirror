@@ -4,6 +4,7 @@ import {
   HandLandmarker,
   type NormalizedLandmark,
 } from "@mediapipe/tasks-vision";
+import { blockCrossOriginFetch } from "./blockCrossOrigin";
 import type { Delegate, FaceObs, HandObs, PerceptionResult } from "./landmarks";
 
 const LUMA_EVERY_N_FRAMES = 30;
@@ -39,6 +40,8 @@ export class PerceptionCore {
   ) {}
 
   static async create(opts: CoreOptions): Promise<PerceptionCore> {
+    // Covers the worker and the main-thread fallback alike: both create their tasks here.
+    blockCrossOriginFetch();
     const fileset = await FilesetResolver.forVisionTasks(opts.wasmBase, true);
     // A module worker loads the wasm loader with import(), which runs it once per URL. The
     // loader's global is cleared after the first task starts, so the second task needs a URL
