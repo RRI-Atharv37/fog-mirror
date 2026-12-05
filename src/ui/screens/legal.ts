@@ -1,18 +1,23 @@
-import { marked } from "marked";
-import privacy from "../../../legal/PRIVACY.md?raw";
-import cookies from "../../../legal/COOKIES.md?raw";
-import terms from "../../../legal/TERMS.md?raw";
-import credits from "../../../THIRD_PARTY_NOTICES.md?raw";
+import privacy from "../../../legal/PRIVACY.md?legal";
+import cookies from "../../../legal/COOKIES.md?legal";
+import terms from "../../../legal/TERMS.md?legal";
+import credits from "../../../THIRD_PARTY_NOTICES.md?legal";
 import { h } from "../dom";
 
 export type LegalPage = "privacy" | "cookies" | "terms" | "credits";
 
-const SOURCES: Record<LegalPage, string> = { privacy, cookies, terms, credits };
+const PAGES: Record<LegalPage, string> = { privacy, cookies, terms, credits };
 
 export function renderLegal(root: HTMLElement, page: LegalPage, onClose: () => void): () => void {
   const article = h("article");
-  // Source is our own bundled Markdown, not user input.
-  article.innerHTML = marked.parse(SOURCES[page], { async: false });
+  // HTML is generated from our Markdown at build time with raw HTML removed (see vite.config.ts).
+  article.innerHTML = PAGES[page];
+  // Leaving the page would end the camera session; "#/..." links navigate inside the app.
+  for (const link of article.querySelectorAll("a")) {
+    if (link.getAttribute("href")?.startsWith("#")) continue;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+  }
   const close = h("button", { type: "button", class: "close", on: { click: onClose } }, "Close");
   const overlay = h("div", { class: "overlay", role: "dialog", ariaModal: "true" }, close, article);
   const onKeydown = (event: KeyboardEvent): void => {
