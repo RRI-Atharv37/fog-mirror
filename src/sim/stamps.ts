@@ -6,6 +6,7 @@ export const enum StampKind {
   Wipe = 1,
   Breath = 2,
   FogPen = 3,
+  Water = 4,
 }
 
 // Breath: p0 = centre, p1 = major-axis unit vector, radius = sigmaMinor,

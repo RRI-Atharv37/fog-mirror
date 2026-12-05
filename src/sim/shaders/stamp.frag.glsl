@@ -16,6 +16,7 @@ const int KIND_CLEAR_PEN = 0;
 const int KIND_WIPE = 1;
 const int KIND_BREATH = 2;
 const int KIND_FOG_PEN = 3;
+const int KIND_WATER = 4;
 const float FOG_MAX = 1.2;
 const float WATER_MAX = 3.0;
 
@@ -80,6 +81,9 @@ void main() {
     } else if (kind == KIND_FOG_PEN) {
       float cov = 1.0 - smoothstep(0.6 * r, r, d);
       fog += cov * strength * uDt;
+    } else if (kind == KIND_WATER) {
+      float cov = 1.0 - smoothstep(0.5 * r, r, d);
+      water += cov * strength;
     }
   }
 
