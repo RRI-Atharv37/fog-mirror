@@ -49,7 +49,7 @@ export async function openCamera(): Promise<CameraHandle> {
   }
 
   const video = document.createElement("video");
-  video.className = "mirror";
+  video.className = "camera-source";
   video.playsInline = true;
   video.muted = true;
   video.autoplay = true;

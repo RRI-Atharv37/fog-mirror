@@ -8,6 +8,7 @@ import { renderLanding } from "../ui/screens/landing";
 import { renderLegal, type LegalPage } from "../ui/screens/legal";
 import { renderSceneSelect } from "../ui/screens/sceneSelect";
 import { debugLog, isDebug, onDebugChange } from "./debug";
+import { createMirrorSession, type MirrorSession } from "./mirrorSession";
 import { loadSettings, saveSettings } from "./settings";
 
 type FlowState =
@@ -24,7 +25,7 @@ type FlowState =
 
 const LEGAL_PAGES: readonly LegalPage[] = ["privacy", "cookies", "terms", "credits"];
 const MIC_HINT_MS = 8000;
-const FPS_WINDOW_MS = 1000;
+const HUD_PERIOD_MS = 250;
 
 const MESSAGES = {
   noWebgl:
@@ -53,6 +54,7 @@ export function startFlow(root: HTMLElement): void {
   const hud = new PerfHud(root);
 
   let camera: CameraHandle | null = null;
+  let session: MirrorSession | null = null;
   let mic: MicResult | null = null;
   let micDenied = false;
   let cameraFailureName = "";
@@ -60,15 +62,22 @@ export function startFlow(root: HTMLElement): void {
   let cleanupLegal: (() => void) | null = null;
   let pushedLegalRoute = false;
 
-  function hudLines(fps: number): string[] {
+  function hudLines(): string[] {
     const track = camera?.stream.getVideoTracks()[0];
     const s = track?.getSettings();
     const cameraLine = s ? `${s.width ?? "?"}x${s.height ?? "?"}@${s.frameRate ?? "?"}` : "none";
     const micLine = micDenied ? "denied" : mic ? "on" : "off";
     const ignored =
       mic && mic.ignoredConstraints.length > 0 ? mic.ignoredConstraints.join(", ") : "none";
+    const gpu = session?.getStats();
     return [
-      `fps ${fps}`,
+      gpu ? `fps ${gpu.fps.toFixed(1)}` : "fps -",
+      gpu
+        ? `frame avg/p95 ${gpu.frameMsAvg.toFixed(1)}/${gpu.frameMsP95.toFixed(1)} ms`
+        : "frame avg/p95 -",
+      gpu ? `canvas ${gpu.canvasW}x${gpu.canvasH}` : "canvas -",
+      gpu ? `float targets ${gpu.floatTargets}` : "float targets -",
+      gpu ? `renderer ${gpu.renderer}` : "renderer -",
       `camera ${cameraLine}`,
       `mic ${micLine}`,
       `mic constraints ignored: ${ignored}`,
@@ -76,27 +85,16 @@ export function startFlow(root: HTMLElement): void {
   }
 
   // Only runs while the HUD is visible so normal use pays nothing for it.
-  let fpsFrame = 0;
-  function startFpsLoop(): void {
-    let frames = 0;
-    let windowStart = performance.now();
-    hud.setLines(hudLines(0));
-    const tick = (now: number): void => {
-      frames += 1;
-      if (now - windowStart >= FPS_WINDOW_MS) {
-        hud.setLines(hudLines(Math.round((frames * 1000) / (now - windowStart))));
-        frames = 0;
-        windowStart = now;
-      }
-      fpsFrame = requestAnimationFrame(tick);
-    };
-    fpsFrame = requestAnimationFrame(tick);
+  let hudTimer = 0;
+  function startHudLoop(): void {
+    hud.setLines(hudLines());
+    hudTimer = window.setInterval(() => hud.setLines(hudLines()), HUD_PERIOD_MS);
   }
   onDebugChange((on) => {
-    if (on) startFpsLoop();
-    else cancelAnimationFrame(fpsFrame);
+    if (on) startHudLoop();
+    else window.clearInterval(hudTimer);
   });
-  if (isDebug()) startFpsLoop();
+  if (isDebug()) startHudLoop();
 
   function onCameraError(err: unknown): void {
     if (!(err instanceof CameraError)) throw err;
@@ -178,9 +176,28 @@ export function startFlow(root: HTMLElement): void {
           go("mirror");
         });
         break;
-      case "mirror":
+      case "mirror": {
+        if (!camera) {
+          go("requestCamera");
+          break;
+        }
+        const canvas = h("canvas", { class: "mirror" });
+        document.body.append(canvas);
+        const created = createMirrorSession({ canvas, video: camera.video });
+        if (created === null) {
+          canvas.remove();
+          go("noWebgl");
+          break;
+        }
+        session = created;
+        cleanupScreen = () => {
+          created.dispose();
+          canvas.remove();
+          session = null;
+        };
         showMicHints();
         break;
+      }
     }
   }
 

@@ -66,14 +66,25 @@ a {
   color: var(--accent);
 }
 
-video.mirror {
+canvas.mirror {
   position: fixed;
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  transform: scaleX(-1);
+  display: block;
   z-index: 0;
+}
+
+/* Frame source for WebGL. Kept 1px and transparent rather than display:none,
+   which some browsers use to stop decoding. */
+video.camera-source {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
 }
 
 .screen {
