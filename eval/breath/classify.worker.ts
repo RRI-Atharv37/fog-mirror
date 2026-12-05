@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { AUDIO_WASM_BASE, YAMNET_MODEL } from "../../src/perception/assetPaths";
 import { blockCrossOriginFetch } from "../../src/perception/blockCrossOrigin";
 import { AudioClassifier, FilesetResolver } from "@mediapipe/tasks-audio";
 import { pickBreathScores } from "../../src/breath/yamnetClasses";
@@ -20,9 +21,9 @@ export interface WindowScore {
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
 // The module wasm loader only runs in a worker, so the page classifies here, as the app does.
-const classifier = FilesetResolver.forAudioTasks("/mediapipe/audio", true).then((fileset) =>
+const classifier = FilesetResolver.forAudioTasks(AUDIO_WASM_BASE, true).then((fileset) =>
   AudioClassifier.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: "/models/v1/yamnet.tflite" },
+    baseOptions: { modelAssetPath: YAMNET_MODEL },
     maxResults: -1,
   }),
 );

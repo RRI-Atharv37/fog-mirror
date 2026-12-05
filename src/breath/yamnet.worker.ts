@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { AUDIO_WASM_BASE, YAMNET_MODEL } from "../perception/assetPaths";
 import { blockCrossOriginFetch } from "../perception/blockCrossOrigin";
 import { AudioClassifier, FilesetResolver } from "@mediapipe/tasks-audio";
 import { pickBreathScores } from "./yamnetClasses";
@@ -11,8 +12,6 @@ export type YamnetFromWorker =
   | { type: "initError"; message: string }
   | { type: "score"; maxBreath: number; speech: number; classifyMs: number };
 
-const WASM_BASE = "/mediapipe/audio";
-const MODEL_URL = "/models/v1/yamnet.tflite";
 // YAMNet looks at 0.975 s; one second of context guarantees a full window.
 const CONTEXT_S = 1;
 
@@ -23,9 +22,9 @@ function post(message: YamnetFromWorker): void {
 }
 
 async function start(port: MessagePort, sampleRate: number): Promise<void> {
-  const fileset = await FilesetResolver.forAudioTasks(WASM_BASE, true);
+  const fileset = await FilesetResolver.forAudioTasks(AUDIO_WASM_BASE, true);
   const classifier = await AudioClassifier.createFromOptions(fileset, {
-    baseOptions: { modelAssetPath: MODEL_URL },
+    baseOptions: { modelAssetPath: YAMNET_MODEL },
     maxResults: -1,
   });
   const ring = new Float32Array(Math.round(sampleRate * CONTEXT_S));

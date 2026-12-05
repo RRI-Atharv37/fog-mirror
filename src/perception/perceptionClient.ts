@@ -1,12 +1,10 @@
 import { debugLog } from "../app/debug";
+import { FACE_MODEL, HAND_MODEL, VISION_WASM_BASE } from "./assetPaths";
 import type { Delegate, FromWorker, PerceptionResult, ToWorker } from "./landmarks";
 import { PerceptionCore } from "./perceptionCore";
 
 export type Backend = "worker-gpu" | "worker-cpu" | "main-cpu";
 
-const WASM_BASE = "/mediapipe/vision";
-const HAND_MODEL = "/models/v1/hand_landmarker.task";
-const FACE_MODEL = "/models/v1/face_landmarker.task";
 const INIT_TIMEOUT_MS = 20_000;
 const DEFAULT_WIDTH_PX = 640;
 
@@ -40,7 +38,7 @@ function startWorker(delegate: Delegate): Promise<Worker> {
     worker.onerror = (event): void => fail(new Error(event.message));
     const init: ToWorker = {
       type: "init",
-      wasmBase: WASM_BASE,
+      wasmBase: VISION_WASM_BASE,
       handModel: HAND_MODEL,
       faceModel: FACE_MODEL,
       delegate,
@@ -91,7 +89,7 @@ export class PerceptionClient {
       }
     }
     const core = await PerceptionCore.create({
-      wasmBase: WASM_BASE,
+      wasmBase: VISION_WASM_BASE,
       handModel: HAND_MODEL,
       faceModel: FACE_MODEL,
       delegate: "CPU",
