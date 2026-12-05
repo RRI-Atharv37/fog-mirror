@@ -392,7 +392,7 @@ export function startFlow(root: HTMLElement): void {
           video: camera.video,
           scene: loadSettings().scene,
           perception: perception ?? PerceptionClient.create(),
-          startPerception: () => PerceptionClient.create(),
+          startPerception: (startAfter) => PerceptionClient.create(startAfter),
           onAutoBrush: (radius) => toolbar?.showAutoBrush(radius),
           audio,
           onBreathMode: (mode) => toolbar?.setBreathMode(mode),

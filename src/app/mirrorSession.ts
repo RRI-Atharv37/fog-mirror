@@ -18,7 +18,7 @@ import { autoBrushRadius, StrokeEmitter } from "../input/strokes";
 import { TwoHandDetector } from "../input/twoHand";
 import { computeCrop, type Vec2 } from "../media/mirrorSpace";
 import type { PerceptionResult } from "../perception/landmarks";
-import type { PerceptionClient } from "../perception/perceptionClient";
+import type { Backend, PerceptionClient } from "../perception/perceptionClient";
 import { Renderer, type DebugView } from "../render/renderer";
 import { SteamLayer } from "../render/steam";
 import { PRESETS } from "../sim/presets";
@@ -59,6 +59,13 @@ const DROPLETS_ENABLED = new URLSearchParams(location.search).get("droplets") !=
 // A face frame arrives every few perception frames; this bridges the gaps.
 const KIOSK_PRESENT_GRACE_MS = 1000;
 const ML_FAILED_HINT_MS = 6000;
+// Crashes that move to the next tracking backend; one more inside the window gives up.
+const MAX_FALLBACKS_PER_WINDOW = 2;
+const CRASH_WINDOW_MS = 60_000;
+// Nobody can press Retry at a kiosk, so tracking retries itself, backing off to 5 min.
+const KIOSK_RETRY_MS = [5000, 30_000, 120_000, 300_000];
+// A backend that ran this long was healthy; the next failure starts the back-off again.
+const KIOSK_STABLE_MS = 300_000;
 const DEBUG_VIEWS: DebugView[] = ["none", "fog", "water", "oil"];
 
 /** Rows of the toolbar settings panel; later sprints add theirs here. */
@@ -142,7 +149,8 @@ export function createMirrorSession(opts: {
   video: HTMLVideoElement;
   scene: SceneId;
   perception: Promise<PerceptionClient>;
-  startPerception: () => Promise<PerceptionClient>;
+  /** Starts the tracking chain, after `startAfter` when that backend just crashed. */
+  startPerception: (startAfter?: Backend) => Promise<PerceptionClient>;
   /** Live brush radius of the primary hand while Auto is on. */
   onAutoBrush: (radius: number) => void;
   audio: { pipeline: AudioPipeline; scorer: BlowScorer } | null;
@@ -207,6 +215,10 @@ export function createMirrorSession(opts: {
   const tracker = new HandTracker();
   const overlay = new Overlay(document.body);
   let client: PerceptionClient | null = null;
+  let attachedAt = 0;
+  let crashTimes: number[] = [];
+  let kioskRetryStep = 0;
+  let kioskRetryTimer = 0;
   let disposed = false;
   let perceptionStats: PerceptionStats | null = null;
   let lastResultAt = 0;
@@ -304,10 +316,34 @@ export function createMirrorSession(opts: {
     );
   }
 
-  function onPerceptionFailed(): void {
-    client?.dispose();
+  function onTrackingLost(): void {
+    if (!opts.kiosk) {
+      showTrackingFailed();
+      return;
+    }
+    const delay = KIOSK_RETRY_MS[Math.min(kioskRetryStep, KIOSK_RETRY_MS.length - 1)];
+    kioskRetryStep += 1;
+    window.clearTimeout(kioskRetryTimer);
+    kioskRetryTimer = window.setTimeout(retryPerception, delay);
+  }
+
+  function onPerceptionFailed(failed: PerceptionClient): void {
+    // A replaced client's worker can still report an error while it shuts down.
+    if (failed !== client) return;
     client = null;
-    showTrackingFailed();
+    failed.dispose();
+    const now = performance.now();
+    if (now - attachedAt > KIOSK_STABLE_MS) kioskRetryStep = 0;
+    crashTimes = crashTimes.filter((at) => now - at < CRASH_WINDOW_MS);
+    crashTimes.push(now);
+    if (crashTimes.length > MAX_FALLBACKS_PER_WINDOW) {
+      debugLog("tracking crashed too often", failed.backend);
+      onTrackingLost();
+      return;
+    }
+    // ARCHITECTURE §7: a crashed backend hands over to the next one in the chain.
+    debugLog("tracking backend crashed", failed.backend);
+    attachPerception(opts.startPerception(failed.backend));
   }
 
   function attachPerception(pending: Promise<PerceptionClient>): void {
@@ -325,20 +361,22 @@ export function createMirrorSession(opts: {
         else if (created.backend === "worker-cpu") governor.demoteTo("low", performance.now());
         applyTier(governor.current);
         presentAt = performance.now();
+        attachedAt = presentAt;
         created.onResult = onPerceptionResult;
-        created.onFailed = onPerceptionFailed;
+        created.onFailed = () => onPerceptionFailed(created);
       },
       (err: unknown) => {
         hideHint("tracking-loading");
         if (disposed) return;
         debugLog("perception failed", err);
-        showTrackingFailed();
+        onTrackingLost();
       },
     );
   }
 
   function retryPerception(): void {
     hideHint("tracking-failed");
+    crashTimes = [];
     attachPerception(opts.startPerception());
   }
   attachPerception(opts.perception);
@@ -668,6 +706,7 @@ export function createMirrorSession(opts: {
       hideHint("tracking-failed");
       cancelAnimationFrame(rafId);
       window.clearTimeout(restoreTimer);
+      window.clearTimeout(kioskRetryTimer);
       if (hasFrameCallback) {
         video.cancelVideoFrameCallback(frameCallbackId);
         video.cancelVideoFrameCallback(perceptionCallbackId);
