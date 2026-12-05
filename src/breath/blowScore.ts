@@ -1,7 +1,7 @@
 import type { BreathFeatures } from "../audio/features";
 
-const LEVEL_OFFSET_DB = 8;
-const LEVEL_RANGE_DB = 22;
+const LEVEL_OFFSET_DB = 2;
+const LEVEL_RANGE_DB = 10;
 const LOW_RATIO_EDGES: [number, number] = [0.3, 0.65];
 const FLATNESS_EDGES: [number, number] = [0.12, 0.35];
 const VOICING_EDGES: [number, number] = [0.35, 0.6];

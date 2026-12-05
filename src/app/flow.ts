@@ -10,6 +10,9 @@ import { renderFatal } from "../ui/screens/fatal";
 import { renderLanding } from "../ui/screens/landing";
 import { renderLegal, type LegalPage } from "../ui/screens/legal";
 import { renderSceneSelect } from "../ui/screens/sceneSelect";
+import { saveBlob, timestampName } from "../capture/saveBlob";
+import { flashScreen } from "../ui/flash";
+import { openExportPanel } from "../ui/screens/exportPanel";
 import { Toolbar } from "../ui/toolbar";
 import { debugLog, isDebug, onDebugChange } from "./debug";
 import { PerceptionClient } from "../perception/perceptionClient";
@@ -34,7 +37,7 @@ const MIC_HINT_MS = 8000;
 const HUD_PERIOD_MS = 250;
 const BLOW_TEST_MIN_LIKELIHOOD = 0.3;
 const WEAK_MIC_OFFSET_STEP_DB = 4;
-const MIN_LEVEL_OFFSET_DB = 4;
+const MIN_LEVEL_OFFSET_DB = 1;
 const NOISY_FLOOR_DB = -35;
 
 const MESSAGES = {
@@ -98,6 +101,9 @@ export function startFlow(root: HTMLElement): void {
         ? `breath ${gpu.breath.mode} a ${gpu.breath.audio.toFixed(2)} b ${gpu.breath.combined.toFixed(2)} ${gpu.breath.on ? "on" : "off"}`
         : "breath -",
       gpu && audio ? `noise floor ${gpu.breath.noiseFloorDb.toFixed(1)} dB` : "noise floor -",
+      gpu?.breath.features
+        ? `blow rms ${gpu.breath.features.rmsDb.toFixed(1)} low ${gpu.breath.features.lowRatio.toFixed(2)} flat ${gpu.breath.features.flatness.toFixed(2)} voice ${gpu.breath.features.voicing.toFixed(2)}`
+        : "blow features -",
       gpu ? `brush ${gpu.brushLabel} ${gpu.brushRadius.toFixed(3)}` : "brush -",
       gpu ? `steps/frame ${gpu.stepsPerFrame}` : "steps/frame -",
       gpu ? `sim format ${gpu.simFormat}` : "sim format -",
@@ -187,8 +193,55 @@ export function startFlow(root: HTMLElement): void {
     );
   }
 
+  let cleanupExport: (() => void) | null = null;
+  function closeExportPanel(): void {
+    cleanupExport?.();
+    cleanupExport = null;
+  }
+
+  function capturePng(active: MirrorSession): void {
+    flashScreen();
+    active.requestStill().then(
+      (blob) => saveBlob(blob, timestampName("png")),
+      () => showHint("capture-failed", "Capture failed.", { durationMs: 4000 }),
+    );
+  }
+
+  function openTimelapsePanel(active: MirrorSession): void {
+    closeExportPanel();
+    cleanupExport = openExportPanel(overlayHost, {
+      kind: "timelapse",
+      timelapse: active.timelapse,
+      mime: active.recorder.mime,
+      onClose: closeExportPanel,
+    });
+  }
+
+  function toggleRecording(active: MirrorSession): void {
+    const { recorder } = active;
+    if (!recorder.recording) {
+      recorder.start();
+      toolbar?.setRecording(() => recorder.elapsedMs);
+      return;
+    }
+    toolbar?.setRecording(null);
+    recorder.stop().then(
+      (clip) => {
+        closeExportPanel();
+        cleanupExport = openExportPanel(overlayHost, {
+          kind: "clip",
+          clip,
+          mime: recorder.mime,
+          onClose: closeExportPanel,
+        });
+      },
+      () => showHint("record-failed", "Recording failed.", { durationMs: 4000 }),
+    );
+  }
+
   function go(state: FlowState): void {
     closeSceneOverlay();
+    closeExportPanel();
     cleanupScreen?.();
     cleanupScreen = null;
     const retry = (): void => go("requestCamera");
@@ -290,10 +343,15 @@ export function startFlow(root: HTMLElement): void {
           break;
         }
         session = created;
+        created.recorder.onLimit = () => toggleRecording(created);
         toolbar = new Toolbar(root, loadSettings(), {
           onScene: openSceneOverlay,
           onCleanGlass: () => created.cleanGlass(),
           onBrush: (size, auto) => created.setBrush(size, auto),
+          onCapture: () => capturePng(created),
+          onRecord: () => toggleRecording(created),
+          onTimelapse: () => openTimelapsePanel(created),
+          recordSupported: created.recorder.supported,
           settingsRows: SETTINGS_ROWS,
         });
         cleanupScreen = () => {

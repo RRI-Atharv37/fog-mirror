@@ -1,3 +1,6 @@
+import { captureStill } from "../capture/still";
+import { ClipRecorder } from "../capture/clipRecorder";
+import { Timelapse } from "../capture/timelapse";
 import { createGl, detectCaps, type GpuCaps } from "../gl/context";
 import type { AudioPipeline } from "../breath/audioPipeline";
 import type { BlowScorer } from "../breath/blowScore";
@@ -88,6 +91,10 @@ export interface MirrorSession {
   getStats(): MirrorStats;
   /** Midpoint between the eyes in mirror space, or null while no face has been seen. */
   headPos(): Vec2 | null;
+  /** Resolves with a PNG of the next rendered frame (no overlay, no cursor). */
+  requestStill(): Promise<Blob>;
+  readonly recorder: ClipRecorder;
+  readonly timelapse: Timelapse;
   dispose(): void;
 }
 
@@ -114,6 +121,9 @@ export function createMirrorSession(opts: {
   sim.setPreset(PRESETS[scene], true);
   sim.setDroplets(DROPLETS_ENABLED);
   let cleanRequested = false;
+  let stillRequests: { resolve: (blob: Blob) => void; reject: (err: unknown) => void }[] = [];
+  const recorder = new ClipRecorder(canvas);
+  const timelapse = new Timelapse(canvas);
   const stamps = new StampQueue();
   const initial = loadSettings();
   const brush = { size: initial.brushSize, auto: initial.brushAuto };
@@ -340,6 +350,13 @@ export function createMirrorSession(opts: {
       time: now / 1000,
       encode: sim.encode,
     });
+    if (stillRequests.length > 0) {
+      const waiting = stillRequests;
+      stillRequests = [];
+      const png = captureStill(canvas);
+      for (const request of waiting) png.then(request.resolve, request.reject);
+    }
+    timelapse.sample(now);
   }
 
   function onContextLost(event: Event): void {
@@ -403,6 +420,12 @@ export function createMirrorSession(opts: {
 
   return {
     headPos: () => mouth.state?.headPos ?? null,
+    requestStill: () =>
+      new Promise<Blob>((resolve, reject) => {
+        stillRequests.push({ resolve, reject });
+      }),
+    recorder,
+    timelapse,
     getStats: () => ({
       breath: {
         mode: fusion.mode,
@@ -445,6 +468,8 @@ export function createMirrorSession(opts: {
       client?.dispose();
       client = null;
       overlay.dispose();
+      recorder.dispose();
+      timelapse.dispose();
       hideHint("tracking-loading");
       hideHint("tracking-failed");
       cancelAnimationFrame(rafId);

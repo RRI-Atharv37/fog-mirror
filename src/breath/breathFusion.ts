@@ -17,7 +17,7 @@ const DRIFT_MS = 1500;
 const SHAPE_EDGES: [number, number] = [0.2, 0.55];
 // "haaa" opens the jaw without pursing, so it counts at a discount (IMP-007).
 const JAW_OPEN_WEIGHT = 0.8;
-const AV_SHAPE_FLOOR = 0.25;
+const AV_SHAPE_FLOOR = 0.5;
 // No audio to reject speech, so only lip rounding counts and jawOpen is ignored.
 const VISION_EDGES: [number, number] = [0.35, 0.7];
 const VISION_HOLD_MS = 400;

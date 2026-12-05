@@ -2,4 +2,5 @@
 // function used avoids pulling all of @types/node into browser code.
 declare module "node:fs" {
   export function readFileSync(path: string, encoding: "utf8"): string;
+  export function readFileSync(path: string): Uint8Array;
 }

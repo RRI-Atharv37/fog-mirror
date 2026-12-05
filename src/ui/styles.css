@@ -299,3 +299,52 @@ canvas.overlay-canvas {
   z-index: 1;
   pointer-events: none;
 }
+
+.capture-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  background: #fff;
+  pointer-events: none;
+  animation: capture-flash 150ms ease-out forwards;
+}
+
+@keyframes capture-flash {
+  from {
+    opacity: 0.85;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.rec-dot {
+  display: inline-block;
+  width: 0.7em;
+  height: 0.7em;
+  margin-right: 0.4em;
+  border-radius: 50%;
+  background: #ff4d4d;
+}
+
+.export-preview {
+  display: block;
+  max-width: 100%;
+  max-height: 60vh;
+  margin: var(--space) 0;
+  border-radius: var(--radius);
+}
+
+.export-actions {
+  display: flex;
+  gap: 0.8em;
+  margin: var(--space) 0;
+}
+
+.export-actions button[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+
+.export-panel progress {
+  width: 100%;
+}

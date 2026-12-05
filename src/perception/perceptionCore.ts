@@ -40,6 +40,13 @@ export class PerceptionCore {
 
   static async create(opts: CoreOptions): Promise<PerceptionCore> {
     const fileset = await FilesetResolver.forVisionTasks(opts.wasmBase, true);
+    // A module worker loads the wasm loader with import(), which runs it once per URL. The
+    // loader's global is cleared after the first task starts, so the second task needs a URL
+    // the module cache has not seen.
+    const faceFileset = {
+      ...fileset,
+      wasmLoaderPath: `${fileset.wasmLoaderPath}?face`,
+    };
     const canvas = (): OffscreenCanvas | undefined =>
       opts.offscreen ? new OffscreenCanvas(1, 1) : undefined;
     const hand = await HandLandmarker.createFromOptions(fileset, {
@@ -52,7 +59,7 @@ export class PerceptionCore {
       canvas: canvas(),
     });
     try {
-      const face = await FaceLandmarker.createFromOptions(fileset, {
+      const face = await FaceLandmarker.createFromOptions(faceFileset, {
         baseOptions: { modelAssetPath: opts.faceModel, delegate: opts.delegate },
         runningMode: "VIDEO",
         numFaces: 1,

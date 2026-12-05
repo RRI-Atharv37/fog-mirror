@@ -1,0 +1,104 @@
+import { ClipRecorder } from "./clipRecorder";
+import { encodeGif } from "./gifExport";
+
+const START_INTERVAL_MS = 250;
+const MAX_FRAMES = 240;
+const SAMPLE_WIDTH_PX = 640;
+const JPEG_QUALITY = 0.8;
+const PLAYBACK_FPS = 30;
+const GIF_WIDTH_PX = 480;
+const GIF_MAX_FRAMES = 120;
+const GIF_DELAY_MS = 66;
+
+export class Timelapse {
+  private readonly source: HTMLCanvasElement;
+  private frames: Blob[] = [];
+  private intervalMs = START_INTERVAL_MS;
+  private lastSampleAt = Number.NEGATIVE_INFINITY;
+  private readonly scratch = new OffscreenCanvas(SAMPLE_WIDTH_PX, 1);
+  // convertToBlob calls resolve in any order; chaining keeps frames in time order.
+  private tail: Promise<unknown> = Promise.resolve();
+  private generation = 0;
+
+  constructor(source: HTMLCanvasElement) {
+    this.source = source;
+  }
+
+  get frameCount(): number {
+    return this.frames.length;
+  }
+
+  get durationS(): number {
+    return this.frames.length / PLAYBACK_FPS;
+  }
+
+  /** Call in the same task right after the composite draw; the drawing buffer is not preserved. */
+  sample(now: number): void {
+    if (now - this.lastSampleAt < this.intervalMs || this.source.width === 0) return;
+    this.lastSampleAt = now;
+    const height = Math.max(
+      1,
+      Math.round((SAMPLE_WIDTH_PX * this.source.height) / this.source.width),
+    );
+    if (this.scratch.height !== height) this.scratch.height = height;
+    const ctx = this.scratch.getContext("2d");
+    if (ctx === null) return;
+    ctx.drawImage(this.source, 0, 0, SAMPLE_WIDTH_PX, height);
+    const generation = this.generation;
+    const pending = this.scratch.convertToBlob({ type: "image/jpeg", quality: JPEG_QUALITY });
+    this.tail = Promise.all([this.tail, pending]).then(([, blob]) => {
+      if (generation === this.generation) this.push(blob);
+    });
+  }
+
+  reset(): void {
+    this.generation += 1;
+    this.frames = [];
+    this.intervalMs = START_INTERVAL_MS;
+  }
+
+  async exportVideo(onProgress: (fraction: number) => void): Promise<Blob> {
+    const frames = this.frames.slice();
+    const first = frames[0];
+    if (first === undefined) throw new Error("no frames");
+    const firstBitmap = await createImageBitmap(first);
+    const canvas = document.createElement("canvas");
+    canvas.width = firstBitmap.width;
+    canvas.height = firstBitmap.height;
+    firstBitmap.close();
+    const ctx = canvas.getContext("2d");
+    if (ctx === null) throw new Error("2D canvas unavailable");
+    const recorder = new ClipRecorder(canvas, PLAYBACK_FPS);
+    recorder.start();
+    // MediaRecorder stamps frames by arrival time, so playback speed is set by real-time pacing.
+    const frameMs = 1000 / PLAYBACK_FPS;
+    const startedAt = performance.now();
+    for (const [i, frame] of frames.entries()) {
+      const bitmap = await createImageBitmap(frame);
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      onProgress((i + 1) / frames.length);
+      const wait = startedAt + (i + 1) * frameMs - performance.now();
+      await new Promise<void>((resolve) => window.setTimeout(resolve, Math.max(0, wait)));
+    }
+    return recorder.stop();
+  }
+
+  exportGif(onProgress: (fraction: number) => void): Promise<Blob> {
+    const step = this.frames.length > GIF_MAX_FRAMES ? 2 : 1;
+    const frames = this.frames.filter((_, i) => i % step === 0);
+    return encodeGif(frames, GIF_WIDTH_PX, GIF_DELAY_MS, onProgress);
+  }
+
+  dispose(): void {
+    this.reset();
+  }
+
+  private push(blob: Blob): void {
+    this.frames.push(blob);
+    if (this.frames.length >= MAX_FRAMES) {
+      this.frames = this.frames.filter((_, i) => i % 2 === 0);
+      this.intervalMs *= 2;
+    }
+  }
+}

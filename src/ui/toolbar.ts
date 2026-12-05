@@ -7,6 +7,7 @@ const IDLE_HIDE_MS = 3000;
 const BRUSH_MIN = 0.01;
 const BRUSH_MAX = 0.06;
 const BRUSH_STEP = 0.002;
+const RECORD_CLOCK_MS = 250;
 
 const BREATH_BADGE: Record<BreathMode, string> = {
   av: "Mic + face",
@@ -19,6 +20,10 @@ export interface ToolbarHandlers {
   onScene(): void;
   onCleanGlass(): void;
   onBrush(size: number, auto: boolean): void;
+  onCapture(): void;
+  onRecord(): void;
+  onTimelapse(): void;
+  recordSupported: boolean;
   settingsRows: SettingsRow[];
 }
 
@@ -29,6 +34,8 @@ export class Toolbar {
   private readonly auto: HTMLInputElement;
   private readonly badge: HTMLElement;
   private readonly panel: SettingsPanel;
+  private readonly recordButton: HTMLButtonElement;
+  private recordTimer = 0;
 
   constructor(parent: HTMLElement, settings: Settings, handlers: ToolbarHandlers) {
     const slider = h("input", {
@@ -66,6 +73,18 @@ export class Toolbar {
       "Settings",
     );
 
+    const recordButton = h(
+      "button",
+      {
+        type: "button",
+        disabled: !handlers.recordSupported,
+        title: handlers.recordSupported ? "" : "Video recording isn't supported in this browser.",
+        on: { click: () => handlers.onRecord() },
+      },
+      "Record",
+    );
+    this.recordButton = recordButton;
+
     this.el = parent.appendChild(
       h(
         "div",
@@ -79,6 +98,9 @@ export class Toolbar {
         h("label", { htmlFor: "toolbar-brush" }, "Brush"),
         slider,
         h("label", { htmlFor: "toolbar-auto" }, auto, "Auto"),
+        h("button", { type: "button", on: { click: () => handlers.onCapture() } }, "Capture"),
+        recordButton,
+        h("button", { type: "button", on: { click: () => handlers.onTimelapse() } }, "Time-lapse"),
         settingsButton,
         badge,
       ),
@@ -99,6 +121,22 @@ export class Toolbar {
     this.badge.textContent = BREATH_BADGE[mode];
   }
 
+  /** Pass the elapsed-time source while recording, null when idle. */
+  setRecording(elapsedMs: (() => number) | null): void {
+    window.clearInterval(this.recordTimer);
+    if (elapsedMs === null) {
+      this.recordButton.replaceChildren("Record");
+      return;
+    }
+    const dot = h("span", { class: "rec-dot" });
+    const time = h("span", {}, "0:00");
+    this.recordButton.replaceChildren(dot, time, " Stop");
+    this.recordTimer = window.setInterval(() => {
+      const total = Math.floor(elapsedMs() / 1000);
+      time.textContent = `${Math.floor(total / 60)}:${String(total % 60).padStart(2, "0")}`;
+    }, RECORD_CLOCK_MS);
+  }
+
   private readonly wake = (): void => {
     this.el.classList.remove("toolbar-hidden");
     window.clearTimeout(this.hideTimer);
@@ -110,6 +148,7 @@ export class Toolbar {
 
   dispose(): void {
     window.clearTimeout(this.hideTimer);
+    window.clearInterval(this.recordTimer);
     document.removeEventListener("pointermove", this.wake);
     this.panel.dispose();
     this.el.remove();
