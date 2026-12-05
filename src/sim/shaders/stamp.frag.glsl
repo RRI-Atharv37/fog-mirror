@@ -7,6 +7,7 @@ uniform vec4 uStampA[32];
 uniform vec4 uStampB[32];
 uniform float uDt;
 uniform float uAspect;
+uniform int uDither;
 
 in vec2 vUv;
 out vec4 outState;
@@ -84,5 +85,7 @@ void main() {
 
   fog = clamp(fog, 0.0, FOG_MAX);
   water = clamp(water, 0.0, WATER_MAX);
-  outState = vec4(fog, water, oil, wet) * uEncode;
+  vec4 next = vec4(fog, water, oil, wet) * uEncode;
+  if (uDither == 1) next += (bayer4(gl_FragCoord.xy) / 16.0 - 0.5) / 255.0;
+  outState = next;
 }
