@@ -9,6 +9,11 @@ const FOG_PEN_STRENGTH_PER_S = 3.0;
 const BREATH_SIGMA = 0.06;
 const BREATH_RATE_PER_S = 1.8;
 
+const NON_MIRROR_TARGETS =
+  "button, input, select, textarea, a, [role=dialog], .toolbar, .settings-panel, .screen";
+// Dialogs and full-screen steps drawn over a running mirror.
+const OVERLAY_SELECTOR = ".overlay, .screen";
+
 type Tool = StampKind.ClearPen | StampKind.Wipe | StampKind.FogPen;
 
 export class PointerInput {
@@ -94,6 +99,8 @@ export class PointerInput {
   }
 
   private readonly onPointerDown = (event: PointerEvent): void => {
+    // A second finger must not take over a stroke in progress.
+    if (this.tool !== null) return;
     this.position = this.toMirror(event);
     let tool: Tool | null = null;
     if (event.button === 0) tool = event.shiftKey ? StampKind.FogPen : StampKind.ClearPen;
@@ -106,6 +113,7 @@ export class PointerInput {
   };
 
   private readonly onPointerMove = (event: PointerEvent): void => {
+    if (this.tool !== null && event.pointerId !== this.pointerId) return;
     this.position = this.toMirror(event);
   };
 
@@ -127,9 +135,11 @@ export class PointerInput {
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     if (event.code !== "Space" || event.repeat) return;
-    if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) {
-      return;
-    }
+    // Space belongs to a focused control or a dialog first (it activates buttons and scrolls
+    // the legal pages); only the page or the mirror itself may turn it into breath.
+    const target = event.target;
+    if (target instanceof Element && target.closest(NON_MIRROR_TARGETS) !== null) return;
+    if (document.querySelector(OVERLAY_SELECTOR) !== null) return;
     event.preventDefault();
     this.breathing = true;
   };

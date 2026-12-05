@@ -38,6 +38,7 @@ export function wipeRadius(palmWidth: number): number {
 export class StrokeEmitter {
   private prev: Vec2 | null = null;
   private prevState: GestureState = "idle";
+  private prevKind: StampKind | null = null;
 
   emit(slot: HandSlot, brush: number, queue: StampQueue, aspect: number): void {
     const tool = slot.fsm.state;
@@ -45,14 +46,16 @@ export class StrokeEmitter {
       this.reset();
       return;
     }
-    // A wipe must never connect to the last pen point, or the reverse.
-    if (tool !== this.prevState) this.prev = null;
-    this.prevState = tool;
-
-    const cur = slot.predicted;
     const wipe = tool === "wipe";
     const fog = !wipe && slot.role === "secondary";
     const kind = wipe ? StampKind.Wipe : fog ? StampKind.FogPen : StampKind.ClearPen;
+    // A stroke must never connect two stamp kinds: a wipe to a pen point, or a fog point to a
+    // clear point after the roles swap while the same gesture state continues.
+    if (tool !== this.prevState || kind !== this.prevKind) this.prev = null;
+    this.prevState = tool;
+    this.prevKind = kind;
+
+    const cur = slot.predicted;
     const radius = wipe ? wipeRadius(slot.palmWidth) : brush;
     const strength = wipe ? WIPE_STRENGTH : fog ? FOG_PEN_STRENGTH_PER_S : CLEAR_PEN_STRENGTH;
 
@@ -71,5 +74,6 @@ export class StrokeEmitter {
   reset(): void {
     this.prev = null;
     this.prevState = "idle";
+    this.prevKind = null;
   }
 }
