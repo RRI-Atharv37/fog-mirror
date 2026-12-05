@@ -326,7 +326,11 @@ function buildPage(root: HTMLElement): void {
   const evalButton = h("button", { type: "button" }, "Evaluate");
   const downloadButton = h("button", { type: "button", disabled: true }, "Download results.json");
   const machine = h("input", { type: "text", size: 30 });
-  const browser = h("input", { type: "text", size: 40, value: navigator.userAgent });
+  const browser = h("input", {
+    type: "text",
+    size: 40,
+    placeholder: "e.g. Chrome 140, Windows 11",
+  });
   const mic = h("input", { type: "text", size: 30 });
   const notes = h("input", { type: "text", size: 50 });
   const output = h("div");
