@@ -18,6 +18,12 @@ export class AudioPipeline {
     tap.port.onmessage = (event: MessageEvent<TapMessage>) => {
       this.onFeatures(event.data, event.data.t);
     };
+    // Safari "interrupts" a running context (a call, another tab taking audio);
+    // like a suspended one it resumes only from a gesture.
+    ctx.onstatechange = () => {
+      if (ctx.state === "running") this.removeUnlock();
+      else this.ensureRunning();
+    };
   }
 
   static async create(stream: MediaStream): Promise<AudioPipeline> {
@@ -47,6 +53,11 @@ export class AudioPipeline {
     return this.ctx.sampleRate;
   }
 
+  /** False while the context is suspended (no gesture yet) or interrupted by the OS. */
+  get running(): boolean {
+    return this.ctx.state === "running";
+  }
+
   /** Starts (or, with null, stops) 0.5 s raw PCM chunks from the worklet on `port`. */
   attachPcmPort(port: MessagePort | null): void {
     this.tap.port.postMessage({ type: "pcmPort", port }, port === null ? [] : [port]);
@@ -54,6 +65,7 @@ export class AudioPipeline {
 
   dispose(): void {
     this.removeUnlock();
+    this.ctx.onstatechange = null;
     this.tap.port.onmessage = null;
     this.source.disconnect();
     this.tap.disconnect();
@@ -64,10 +76,12 @@ export class AudioPipeline {
   // resume() can stay pending until a user gesture, so it is never awaited;
   // the listeners retry on the next gesture until the context is running.
   private ensureRunning(): void {
-    if (this.ctx.state !== "suspended") return;
+    if (this.ctx.state === "running" || this.ctx.state === "closed" || this.unlock !== null) {
+      return;
+    }
     void this.ctx.resume();
     const unlock = (): void => {
-      if (this.ctx.state === "suspended") {
+      if (this.ctx.state !== "running") {
         void this.ctx.resume();
         return;
       }
