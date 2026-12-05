@@ -30,7 +30,7 @@ function median(values: number[]): number {
     : ((sorted[mid - 1] ?? 0) + (sorted[mid] ?? 0)) / 2;
 }
 
-function smoothstep(lo: number, hi: number, x: number): number {
+export function smoothstep(lo: number, hi: number, x: number): number {
   const t = Math.min(1, Math.max(0, (x - lo) / (hi - lo)));
   return t * t * (3 - 2 * t);
 }

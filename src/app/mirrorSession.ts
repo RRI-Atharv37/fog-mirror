@@ -2,12 +2,13 @@ import { createGl, detectCaps, type GpuCaps } from "../gl/context";
 import type { AudioPipeline } from "../breath/audioPipeline";
 import type { BlowScorer } from "../breath/blowScore";
 import { BreathFusion, type BreathMode } from "../breath/breathFusion";
+import { MouthTracker } from "../breath/mouth";
 import type { BreathFeatures } from "../audio/features";
 import { HandTracker } from "../input/handTracker";
 import { PointerInput } from "../input/pointerInput";
 import { autoBrushRadius, StrokeEmitter } from "../input/strokes";
 import { TwoHandDetector } from "../input/twoHand";
-import { computeCrop } from "../media/mirrorSpace";
+import { computeCrop, type Vec2 } from "../media/mirrorSpace";
 import type { PerceptionResult } from "../perception/landmarks";
 import type { PerceptionClient } from "../perception/perceptionClient";
 import { Renderer, type DebugView } from "../render/renderer";
@@ -28,6 +29,8 @@ const DEBUG_FILL_FOG = 0.9;
 const FACE_EVERY = 2;
 const PERCEPTION_WIDTH_PX = 640;
 const STAT_SMOOTHING = 0.1;
+const FACE_FRESH_MS = 300;
+const BREATH_MODE_REPORT_MS = 500;
 const FOG_ALL_RATE_PER_S = 1.2;
 const FOG_ALL_DURATION_MS = 800;
 // Screen heights; keeps the toolbar slider from being rewritten every frame.
@@ -74,6 +77,8 @@ export interface MirrorSession {
   cleanGlass(): void;
   setBrush(size: number, auto: boolean): void;
   getStats(): MirrorStats;
+  /** Midpoint between the eyes in mirror space, or null while no face has been seen. */
+  headPos(): Vec2 | null;
   dispose(): void;
 }
 
@@ -86,6 +91,8 @@ export function createMirrorSession(opts: {
   /** Live brush radius of the primary hand while Auto is on. */
   onAutoBrush: (radius: number) => void;
   audio: { pipeline: AudioPipeline; scorer: BlowScorer } | null;
+  /** Called at most twice a second, only when the mode changed. */
+  onBreathMode: (mode: BreathMode) => void;
 }): MirrorSession | null {
   const { canvas, video } = opts;
   let scene = opts.scene;
@@ -104,6 +111,9 @@ export function createMirrorSession(opts: {
   const emitters = [new StrokeEmitter(), new StrokeEmitter()];
   const twoHand = new TwoHandDetector();
   const fusion = new BreathFusion();
+  const mouth = new MouthTracker();
+  let reportedMode: BreathMode | null = null;
+  let modeReportedAt = 0;
   const scorer = opts.audio?.scorer ?? null;
   let lastFeatures: BreathFeatures | null = null;
   if (opts.audio) {
@@ -154,10 +164,10 @@ export function createMirrorSession(opts: {
 
   function onPerceptionResult(r: PerceptionResult): void {
     const arrival = performance.now();
-    tracker.update(
-      r,
-      computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
-    );
+    const crop = computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height);
+    tracker.update(r, crop);
+    // Only face frames carry a face; the frames between must not count as "lost".
+    mouth.update(r.face, crop, r.t);
     const prev = perceptionStats;
     const hz = lastResultAt > 0 ? 1000 / (arrival - lastResultAt) : 0;
     lastResultAt = arrival;
@@ -268,14 +278,25 @@ export function createMirrorSession(opts: {
       reportedAutoBrush = primaryRadius;
       opts.onAutoBrush(primaryRadius);
     }
-    fusion.update(now, scorer?.likelihood ?? null);
+    const faceFresh = mouth.lastSeen > 0 && now - mouth.lastSeen < FACE_FRESH_MS;
+    fusion.update(now, scorer?.likelihood ?? null, mouth.state, faceFresh);
     fusion.emit(stamps, dt);
+    if (fusion.mode !== reportedMode && now - modeReportedAt >= BREATH_MODE_REPORT_MS) {
+      reportedMode = fusion.mode;
+      modeReportedAt = now;
+      opts.onBreathMode(fusion.mode);
+    }
     overlay.draw({
       breath: {
         on: fusion.active,
         level: fusion.strength,
         features: lastFeatures,
         floorDb: scorer?.calibration.noiseFloorDb ?? null,
+        mode: fusion.mode,
+        shape: fusion.mouthShape,
+        location: fusion.location,
+        mouthPos: faceFresh ? (mouth.state?.pos ?? null) : null,
+        yaw: mouth.state?.yaw ?? 0,
       },
       slots: tracker.slots,
       brushRadii: radii,
@@ -358,6 +379,7 @@ export function createMirrorSession(opts: {
   rafId = requestAnimationFrame(frame);
 
   return {
+    headPos: () => mouth.state?.headPos ?? null,
     getStats: () => ({
       breath: {
         mode: fusion.mode,
