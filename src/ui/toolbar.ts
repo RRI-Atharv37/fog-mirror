@@ -1,6 +1,7 @@
 import { saveSettings, type Settings } from "../app/settings";
 import type { BreathMode } from "../breath/breathFusion";
 import { h } from "./dom";
+import { SettingsPanel, type SettingsRow } from "./settingsPanel";
 
 const IDLE_HIDE_MS = 3000;
 const BRUSH_MIN = 0.01;
@@ -18,6 +19,7 @@ export interface ToolbarHandlers {
   onScene(): void;
   onCleanGlass(): void;
   onBrush(size: number, auto: boolean): void;
+  settingsRows: SettingsRow[];
 }
 
 export class Toolbar {
@@ -26,6 +28,7 @@ export class Toolbar {
   private readonly slider: HTMLInputElement;
   private readonly auto: HTMLInputElement;
   private readonly badge: HTMLElement;
+  private readonly panel: SettingsPanel;
 
   constructor(parent: HTMLElement, settings: Settings, handlers: ToolbarHandlers) {
     const slider = h("input", {
@@ -57,6 +60,12 @@ export class Toolbar {
     this.slider = slider;
     this.auto = auto;
 
+    const settingsButton = h(
+      "button",
+      { type: "button", on: { click: () => this.panel.toggle() } },
+      "Settings",
+    );
+
     this.el = parent.appendChild(
       h(
         "div",
@@ -70,9 +79,13 @@ export class Toolbar {
         h("label", { htmlFor: "toolbar-brush" }, "Brush"),
         slider,
         h("label", { htmlFor: "toolbar-auto" }, auto, "Auto"),
+        settingsButton,
         badge,
       ),
     );
+    this.panel = new SettingsPanel(settingsButton, handlers.settingsRows, (patch) => {
+      saveSettings(patch);
+    });
     document.addEventListener("pointermove", this.wake);
     this.el.addEventListener("focusin", this.wake);
     this.wake();
@@ -98,6 +111,7 @@ export class Toolbar {
   dispose(): void {
     window.clearTimeout(this.hideTimer);
     document.removeEventListener("pointermove", this.wake);
+    this.panel.dispose();
     this.el.remove();
   }
 }

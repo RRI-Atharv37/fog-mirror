@@ -17,6 +17,7 @@ import { Simulation } from "../sim/simulation";
 import { StampQueue } from "../sim/stamps";
 import { hideHint, showHint } from "../ui/hints";
 import { Overlay } from "../ui/overlay";
+import type { SettingsRow } from "../ui/settingsPanel";
 import { debugLog, isDebug } from "./debug";
 import { FrameClock, type FrameStats } from "./frameClock";
 import { loadSettings, type SceneId } from "./settings";
@@ -35,7 +36,15 @@ const FOG_ALL_RATE_PER_S = 1.2;
 const FOG_ALL_DURATION_MS = 800;
 // Screen heights; keeps the toolbar slider from being rewritten every frame.
 const AUTO_BRUSH_REPORT_STEP = 0.0005;
+// Reflection shift per unit of head offset from rest, in screen widths.
+const PARALLAX_GAIN = 0.02;
+const HEAD_REST: Vec2 = [0.5, 0.45];
+const PARALLAX_EASE_OUT_S = 0.5;
+const DROPLETS_ENABLED = new URLSearchParams(location.search).get("droplets") !== "0";
 const DEBUG_VIEWS: DebugView[] = ["none", "fog", "water", "oil"];
+
+/** Rows of the toolbar settings panel; later sprints add theirs here. */
+export const SETTINGS_ROWS: SettingsRow[] = [{ id: "parallax", label: "Parallax", kind: "switch" }];
 
 export interface PerceptionStats {
   backend: string;
@@ -103,6 +112,7 @@ export function createMirrorSession(opts: {
   let renderer: Renderer | null = new Renderer(gl);
   let sim: Simulation | null = new Simulation(gl, caps);
   sim.setPreset(PRESETS[scene], true);
+  sim.setDroplets(DROPLETS_ENABLED);
   let cleanRequested = false;
   const stamps = new StampQueue();
   const initial = loadSettings();
@@ -123,6 +133,7 @@ export function createMirrorSession(opts: {
     };
   }
   let fogAllUntil = 0;
+  const parallax: Vec2 = [0, 0];
   let reportedAutoBrush = 0;
   const clock = new FrameClock();
   const tracker = new HandTracker();
@@ -310,11 +321,22 @@ export function createMirrorSession(opts: {
       cleanOil: cleanRequested,
     });
     cleanRequested = false;
+    const head = mouth.state?.headPos;
+    if (head && faceFresh && loadSettings().parallax) {
+      parallax[0] = (head[0] - HEAD_REST[0]) * PARALLAX_GAIN;
+      parallax[1] = (head[1] - HEAD_REST[1]) * PARALLAX_GAIN;
+    } else {
+      const keep = Math.exp(-dt / (PARALLAX_EASE_OUT_S / 3));
+      parallax[0] *= keep;
+      parallax[1] *= keep;
+    }
     renderer.render(sim.state, {
       crop: computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
       debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
       baseline,
-      parallax: [0, 0],
+      parallax: [parallax[0], parallax[1]],
+      droplets: DROPLETS_ENABLED,
+      simSize: sim.size,
       time: now / 1000,
       encode: sim.encode,
     });
@@ -336,6 +358,7 @@ export function createMirrorSession(opts: {
     renderer = new Renderer(gl);
     sim = new Simulation(gl, caps);
     sim.setPreset(PRESETS[scene], true);
+    sim.setDroplets(DROPLETS_ENABLED);
     fitCanvas();
     newVideoFrame = true;
     lost = false;

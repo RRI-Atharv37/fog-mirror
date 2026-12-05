@@ -13,7 +13,7 @@ import { renderSceneSelect } from "../ui/screens/sceneSelect";
 import { Toolbar } from "../ui/toolbar";
 import { debugLog, isDebug, onDebugChange } from "./debug";
 import { PerceptionClient } from "../perception/perceptionClient";
-import { createMirrorSession, type MirrorSession } from "./mirrorSession";
+import { createMirrorSession, SETTINGS_ROWS, type MirrorSession } from "./mirrorSession";
 import { loadSettings, saveSettings } from "./settings";
 
 type FlowState =
@@ -294,6 +294,7 @@ export function startFlow(root: HTMLElement): void {
           onScene: openSceneOverlay,
           onCleanGlass: () => created.cleanGlass(),
           onBrush: (size, auto) => created.setBrush(size, auto),
+          settingsRows: SETTINGS_ROWS,
         });
         cleanupScreen = () => {
           toolbar?.dispose();
