@@ -1,4 +1,8 @@
 import { createGl, detectCaps, type GpuCaps } from "../gl/context";
+import type { AudioPipeline } from "../breath/audioPipeline";
+import type { BlowScorer } from "../breath/blowScore";
+import { BreathFusion, type BreathMode } from "../breath/breathFusion";
+import type { BreathFeatures } from "../audio/features";
 import { HandTracker } from "../input/handTracker";
 import { PointerInput } from "../input/pointerInput";
 import { autoBrushRadius, StrokeEmitter } from "../input/strokes";
@@ -38,7 +42,17 @@ export interface PerceptionStats {
   latencyMs: number;
 }
 
+export interface BreathStats {
+  mode: BreathMode;
+  audio: number;
+  combined: number;
+  on: boolean;
+  noiseFloorDb: number;
+  features: BreathFeatures | null;
+}
+
 export interface MirrorStats extends FrameStats {
+  breath: BreathStats;
   perception: PerceptionStats | null;
   canvasW: number;
   canvasH: number;
@@ -71,6 +85,7 @@ export function createMirrorSession(opts: {
   startPerception: () => Promise<PerceptionClient>;
   /** Live brush radius of the primary hand while Auto is on. */
   onAutoBrush: (radius: number) => void;
+  audio: { pipeline: AudioPipeline; scorer: BlowScorer } | null;
 }): MirrorSession | null {
   const { canvas, video } = opts;
   let scene = opts.scene;
@@ -88,6 +103,15 @@ export function createMirrorSession(opts: {
   const pointer = new PointerInput(canvas, () => brush.size);
   const emitters = [new StrokeEmitter(), new StrokeEmitter()];
   const twoHand = new TwoHandDetector();
+  const fusion = new BreathFusion();
+  const scorer = opts.audio?.scorer ?? null;
+  let lastFeatures: BreathFeatures | null = null;
+  if (opts.audio) {
+    opts.audio.pipeline.onFeatures = (f, t) => {
+      lastFeatures = f;
+      opts.audio?.scorer.push(f, t);
+    };
+  }
   let fogAllUntil = 0;
   let reportedAutoBrush = 0;
   const clock = new FrameClock();
@@ -244,7 +268,15 @@ export function createMirrorSession(opts: {
       reportedAutoBrush = primaryRadius;
       opts.onAutoBrush(primaryRadius);
     }
+    fusion.update(now, scorer?.likelihood ?? null);
+    fusion.emit(stamps, dt);
     overlay.draw({
+      breath: {
+        on: fusion.active,
+        level: fusion.strength,
+        features: lastFeatures,
+        floorDb: scorer?.calibration.noiseFloorDb ?? null,
+      },
       slots: tracker.slots,
       brushRadii: radii,
       debug: isDebug(),
@@ -327,6 +359,14 @@ export function createMirrorSession(opts: {
 
   return {
     getStats: () => ({
+      breath: {
+        mode: fusion.mode,
+        audio: scorer?.likelihood ?? 0,
+        combined: fusion.strength,
+        on: fusion.active,
+        noiseFloorDb: scorer?.calibration.noiseFloorDb ?? 0,
+        features: lastFeatures,
+      },
       ...clock.stats(),
       perception: perceptionStats,
       canvasW: canvas.width,
@@ -356,6 +396,7 @@ export function createMirrorSession(opts: {
     },
     dispose() {
       disposed = true;
+      if (opts.audio) opts.audio.pipeline.onFeatures = () => {};
       client?.dispose();
       client = null;
       overlay.dispose();
