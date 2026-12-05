@@ -73,6 +73,7 @@ canvas.mirror {
   height: 100%;
   display: block;
   z-index: 0;
+  touch-action: none;
 }
 
 /* Frame source for WebGL. Kept 1px and transparent rather than display:none,
