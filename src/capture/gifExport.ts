@@ -1,38 +1,43 @@
-import { applyPalette, GIFEncoder, quantize } from "gifenc";
+import type { GifFromWorker, GifJob } from "./gif.worker";
 
-const GIF_COLORS = 256;
-
-export async function encodeGif(
+/** Quantising 480 px frames takes long enough to hitch the mirror, so it runs in a worker. */
+export function encodeGif(
   frames: Blob[],
   width: number,
   delayMs: number,
   onProgress: (fraction: number) => void,
+  signal: AbortSignal,
 ): Promise<Blob> {
-  const gif = GIFEncoder();
-  let canvas: OffscreenCanvas | null = null;
-  let height = 0;
-  for (const [i, frame] of frames.entries()) {
-    const bitmap = await createImageBitmap(frame);
-    if (canvas === null) {
-      height = Math.max(1, Math.round((width * bitmap.height) / bitmap.width));
-      canvas = new OffscreenCanvas(width, height);
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(new DOMException("Aborted", "AbortError"));
+      return;
     }
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (ctx === null) throw new Error("2D canvas unavailable");
-    ctx.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
-    const rgba = ctx.getImageData(0, 0, width, height).data;
-    // A palette per frame keeps the fog gradients from banding as the scene changes.
-    const palette = quantize(rgba, GIF_COLORS);
-    gif.writeFrame(applyPalette(rgba, palette), width, height, {
-      palette,
-      delay: delayMs,
-      repeat: 0,
-    });
-    onProgress((i + 1) / frames.length);
-    // Encoding is synchronous per frame; yielding keeps the mirror and progress bar alive.
-    await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
-  }
-  gif.finish();
-  return new Blob([gif.bytes()], { type: "image/gif" });
+    const worker = new Worker(new URL("./gif.worker.ts", import.meta.url), { type: "module" });
+    const onAbort = (): void => {
+      worker.terminate();
+      reject(new DOMException("Aborted", "AbortError"));
+    };
+    const end = (): void => {
+      signal.removeEventListener("abort", onAbort);
+      worker.terminate();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    worker.onmessage = (event: MessageEvent<GifFromWorker>) => {
+      const message = event.data;
+      if (message.type === "progress") {
+        onProgress(message.fraction);
+        return;
+      }
+      end();
+      if (message.type === "done") resolve(new Blob([message.bytes], { type: "image/gif" }));
+      else reject(new Error(message.message));
+    };
+    worker.onerror = () => {
+      end();
+      reject(new Error("GIF worker failed"));
+    };
+    const job: GifJob = { frames, width, delayMs };
+    worker.postMessage(job);
+  });
 }

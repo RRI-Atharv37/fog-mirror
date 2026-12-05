@@ -1,3 +1,4 @@
+import { debugLog } from "../app/debug";
 import { ClipRecorder } from "./clipRecorder";
 import { encodeGif } from "./gifExport";
 
@@ -52,9 +53,15 @@ export class Timelapse {
     if (ctx === null) return;
     ctx.drawImage(this.source, 0, 0, SAMPLE_WIDTH_PX, height);
     const generation = this.generation;
-    const pending = this.scratch.convertToBlob({ type: "image/jpeg", quality: JPEG_QUALITY });
+    // A frame that fails to encode is dropped; a rejected tail would stop every later frame too.
+    const pending = this.scratch
+      .convertToBlob({ type: "image/jpeg", quality: JPEG_QUALITY })
+      .catch((err: unknown) => {
+        debugLog("time-lapse frame dropped", err);
+        return null;
+      });
     this.tail = Promise.all([this.tail, pending]).then(([, blob]) => {
-      if (generation === this.generation) this.push(blob);
+      if (blob !== null && generation === this.generation) this.push(blob);
     });
   }
 
@@ -71,7 +78,7 @@ export class Timelapse {
     this.intervalMs = START_INTERVAL_MS;
   }
 
-  async exportVideo(onProgress: (fraction: number) => void): Promise<Blob> {
+  async exportVideo(onProgress: (fraction: number) => void, signal: AbortSignal): Promise<Blob> {
     const frames = this.frames.slice();
     const first = frames[0];
     if (first === undefined) throw new Error("no frames");
@@ -79,29 +86,42 @@ export class Timelapse {
     const canvas = document.createElement("canvas");
     canvas.width = firstBitmap.width;
     canvas.height = firstBitmap.height;
-    firstBitmap.close();
     const ctx = canvas.getContext("2d");
-    if (ctx === null) throw new Error("2D canvas unavailable");
-    const recorder = new ClipRecorder(canvas, PLAYBACK_FPS);
-    recorder.start();
-    // MediaRecorder stamps frames by arrival time, so playback speed is set by real-time pacing.
-    const frameMs = 1000 / PLAYBACK_FPS;
-    const startedAt = performance.now();
-    for (const [i, frame] of frames.entries()) {
-      const bitmap = await createImageBitmap(frame);
-      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-      bitmap.close();
-      onProgress((i + 1) / frames.length);
-      const wait = startedAt + (i + 1) * frameMs - performance.now();
-      await new Promise<void>((resolve) => window.setTimeout(resolve, Math.max(0, wait)));
+    if (ctx === null) {
+      firstBitmap.close();
+      throw new Error("2D canvas unavailable");
     }
-    return recorder.stop();
+    // Drawn before the recorder starts so the clip's first frame is not blank.
+    ctx.drawImage(firstBitmap, 0, 0, canvas.width, canvas.height);
+    firstBitmap.close();
+    const recorder = new ClipRecorder(canvas, PLAYBACK_FPS);
+    try {
+      recorder.start();
+      // MediaRecorder stamps frames by arrival time, so playback speed is set by real-time pacing.
+      const frameMs = 1000 / PLAYBACK_FPS;
+      const startedAt = performance.now();
+      for (const [i, frame] of frames.entries()) {
+        signal.throwIfAborted();
+        if (i > 0) {
+          const bitmap = await createImageBitmap(frame);
+          ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          bitmap.close();
+        }
+        onProgress((i + 1) / frames.length);
+        const wait = startedAt + (i + 1) * frameMs - performance.now();
+        await new Promise<void>((resolve) => window.setTimeout(resolve, Math.max(0, wait)));
+      }
+      signal.throwIfAborted();
+      return await recorder.stop();
+    } finally {
+      recorder.dispose();
+    }
   }
 
-  exportGif(onProgress: (fraction: number) => void): Promise<Blob> {
+  exportGif(onProgress: (fraction: number) => void, signal: AbortSignal): Promise<Blob> {
     const step = this.frames.length > GIF_MAX_FRAMES ? 2 : 1;
     const frames = this.frames.filter((_, i) => i % step === 0);
-    return encodeGif(frames, GIF_WIDTH_PX, GIF_DELAY_MS, onProgress);
+    return encodeGif(frames, GIF_WIDTH_PX, GIF_DELAY_MS, onProgress, signal);
   }
 
   dispose(): void {

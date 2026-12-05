@@ -39,6 +39,12 @@ export function openExportPanel(root: HTMLElement, opts: ExportPanelOptions): ()
   let previewUrl: string | null = null;
   // Bumped on every new export and on close so a slow encode cannot overwrite newer state.
   let token = 0;
+  let exportAbort: AbortController | null = null;
+
+  function cancelExport(): void {
+    exportAbort?.abort();
+    exportAbort = null;
+  }
 
   function revokePreview(): void {
     if (previewUrl !== null) URL.revokeObjectURL(previewUrl);
@@ -84,6 +90,7 @@ export function openExportPanel(root: HTMLElement, opts: ExportPanelOptions): ()
     if (timelapse === undefined) return;
     token += 1;
     const mine = token;
+    cancelExport();
     revokePreview();
     body.replaceChildren();
     if (!timelapse.isActive && timelapse.frameCount === 0) {
@@ -129,8 +136,23 @@ export function openExportPanel(root: HTMLElement, opts: ExportPanelOptions): ()
     const onProgress = (fraction: number): void => {
       if (mine === token) progress.value = fraction;
     };
+    const controller = new AbortController();
+    exportAbort = controller;
+    const { signal } = controller;
+    // The video is paced with timers that background tabs stretch to a second or more.
+    if (format === "video") {
+      document.addEventListener(
+        "visibilitychange",
+        () => {
+          if (document.hidden) controller.abort();
+        },
+        { signal },
+      );
+    }
     const encode =
-      format === "video" ? timelapse.exportVideo(onProgress) : timelapse.exportGif(onProgress);
+      format === "video"
+        ? timelapse.exportVideo(onProgress, signal)
+        : timelapse.exportGif(onProgress, signal);
     encode.then(
       (blob) => {
         if (mine !== token) return;
@@ -158,9 +180,25 @@ export function openExportPanel(root: HTMLElement, opts: ExportPanelOptions): ()
           ),
         );
       },
-      () => {
+      (err: unknown) => {
+        // Format switches and close bump the token first, so an abort seen here is the hidden tab.
         if (mine !== token) return;
         progress.remove();
+        if (err instanceof DOMException && err.name === "AbortError") {
+          body.append(
+            h("p", {}, "Keep this tab open while the video is made."),
+            h(
+              "div",
+              { class: "export-actions" },
+              h(
+                "button",
+                { type: "button", class: "primary", on: { click: () => showTimelapse(format) } },
+                "Try again",
+              ),
+            ),
+          );
+          return;
+        }
         body.append(h("p", {}, "This time-lapse could not be encoded in this browser."));
       },
     );
@@ -178,6 +216,7 @@ export function openExportPanel(root: HTMLElement, opts: ExportPanelOptions): ()
 
   return () => {
     token += 1;
+    cancelExport();
     revokePreview();
     document.removeEventListener("keydown", onKeydown);
     panel.remove();
