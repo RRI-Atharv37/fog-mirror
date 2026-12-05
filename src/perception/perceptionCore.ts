@@ -12,14 +12,68 @@ const LUMA_W = 16;
 const LUMA_H = 9;
 const MIN_CONFIDENCE = 0.5;
 
+type WasmFileset = Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>;
+
+export interface PerceptionAssets {
+  fileset: WasmFileset;
+  handModel: Uint8Array;
+  faceModel: Uint8Array;
+}
+
 export interface CoreOptions {
-  wasmBase: string;
-  handModel: string;
-  faceModel: string;
+  assets: PerceptionAssets;
   delegate: Delegate;
-  // In a worker the GPU delegate needs an OffscreenCanvas of its own; on the
-  // main thread the tasks create their canvas themselves.
-  offscreen: boolean;
+  // In a worker the GPU delegate needs an OffscreenCanvas of its own and MediaPipe imports
+  // the wasm loader itself; on the main thread neither holds.
+  inWorker: boolean;
+}
+
+let mainLoaderImports = 0;
+
+async function fetchBytes(url: string): Promise<Uint8Array> {
+  const response = await fetch(url);
+  if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
+/**
+ * Downloads everything task creation needs, so a caller can time task creation alone:
+ * on a slow link the 26 MB download takes minutes and says nothing about the GPU.
+ */
+export async function downloadPerceptionAssets(
+  wasmBase: string,
+  handUrl: string,
+  faceUrl: string,
+): Promise<PerceptionAssets> {
+  const fileset = await FilesetResolver.forVisionTasks(wasmBase, true);
+  const [handModel, faceModel] = await Promise.all([
+    fetchBytes(handUrl),
+    fetchBytes(faceUrl),
+    // MediaPipe fetches the wasm itself; reading it once here puts it in the HTTP cache
+    // (served immutable), so its own request is not part of the timed phase.
+    fetchBytes(fileset.wasmBinaryPath),
+  ]);
+  return { fileset, handModel, faceModel };
+}
+
+// MediaPipe clears globalThis.ModuleFactory once a task starts, and a module URL runs only
+// once per realm, so every task needs a loader URL the module cache has not seen (IMP-021).
+async function filesetForTask(
+  fileset: WasmFileset,
+  inWorker: boolean,
+  task: "hand" | "face",
+): Promise<WasmFileset> {
+  if (inWorker) {
+    return task === "hand"
+      ? fileset
+      : { ...fileset, wasmLoaderPath: `${fileset.wasmLoaderPath}?face` };
+  }
+  // Outside a worker MediaPipe injects the loader as a classic <script>, where this module
+  // loader is a SyntaxError. Importing it sets the global; with an empty loader path
+  // MediaPipe skips the injection and only checks that global.
+  mainLoaderImports += 1;
+  await import(/* @vite-ignore */ `${fileset.wasmLoaderPath}?main-${task}-${mainLoaderImports}`);
+  return { ...fileset, wasmLoaderPath: "" };
 }
 
 function pack(points: NormalizedLandmark[]): Float32Array {
@@ -42,18 +96,12 @@ export class PerceptionCore {
   static async create(opts: CoreOptions): Promise<PerceptionCore> {
     // Covers the worker and the main-thread fallback alike: both create their tasks here.
     blockCrossOriginFetch();
-    const fileset = await FilesetResolver.forVisionTasks(opts.wasmBase, true);
-    // A module worker loads the wasm loader with import(), which runs it once per URL. The
-    // loader's global is cleared after the first task starts, so the second task needs a URL
-    // the module cache has not seen.
-    const faceFileset = {
-      ...fileset,
-      wasmLoaderPath: `${fileset.wasmLoaderPath}?face`,
-    };
+    const { fileset } = opts.assets;
     const canvas = (): OffscreenCanvas | undefined =>
-      opts.offscreen ? new OffscreenCanvas(1, 1) : undefined;
-    const hand = await HandLandmarker.createFromOptions(fileset, {
-      baseOptions: { modelAssetPath: opts.handModel, delegate: opts.delegate },
+      opts.inWorker ? new OffscreenCanvas(1, 1) : undefined;
+    const handFileset = await filesetForTask(fileset, opts.inWorker, "hand");
+    const hand = await HandLandmarker.createFromOptions(handFileset, {
+      baseOptions: { modelAssetBuffer: opts.assets.handModel, delegate: opts.delegate },
       runningMode: "VIDEO",
       numHands: 2,
       minHandDetectionConfidence: MIN_CONFIDENCE,
@@ -62,8 +110,9 @@ export class PerceptionCore {
       canvas: canvas(),
     });
     try {
+      const faceFileset = await filesetForTask(fileset, opts.inWorker, "face");
       const face = await FaceLandmarker.createFromOptions(faceFileset, {
-        baseOptions: { modelAssetPath: opts.faceModel, delegate: opts.delegate },
+        baseOptions: { modelAssetBuffer: opts.assets.faceModel, delegate: opts.delegate },
         runningMode: "VIDEO",
         numFaces: 1,
         outputFaceBlendshapes: true,
@@ -77,7 +126,7 @@ export class PerceptionCore {
     }
   }
 
-  detect(image: ImageBitmap | HTMLVideoElement, t: number, runFace: boolean): PerceptionResult {
+  detect(image: ImageBitmap | OffscreenCanvas, t: number, runFace: boolean): PerceptionResult {
     // Each task rejects a timestamp that does not increase.
     const handT = Math.max(t, this.lastHandT + 1);
     this.lastHandT = handT;
@@ -122,7 +171,7 @@ export class PerceptionCore {
     return { t, hands, face, handMs, faceMs, luma };
   }
 
-  private measureLuma(image: ImageBitmap | HTMLVideoElement): number {
+  private measureLuma(image: ImageBitmap | OffscreenCanvas): number {
     this.lumaCtx ??= new OffscreenCanvas(LUMA_W, LUMA_H).getContext("2d", {
       willReadFrequently: true,
     });

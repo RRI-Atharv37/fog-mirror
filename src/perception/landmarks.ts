@@ -31,6 +31,8 @@ export interface PerceptionResult {
 }
 
 export type FromWorker =
+  // Models and wasm are downloaded; task creation, the part that can hang on a bad GPU, starts.
+  | { type: "loading"; phase: "fetched" }
   | { type: "ready"; delegate: Delegate }
   | { type: "initError"; message: string }
   | ({ type: "result" } & PerceptionResult);
