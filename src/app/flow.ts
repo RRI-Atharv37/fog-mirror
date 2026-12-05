@@ -7,6 +7,7 @@ import { renderFatal } from "../ui/screens/fatal";
 import { renderLanding } from "../ui/screens/landing";
 import { renderLegal, type LegalPage } from "../ui/screens/legal";
 import { renderSceneSelect } from "../ui/screens/sceneSelect";
+import { Toolbar } from "../ui/toolbar";
 import { debugLog, isDebug, onDebugChange } from "./debug";
 import { createMirrorSession, type MirrorSession } from "./mirrorSession";
 import { loadSettings, saveSettings } from "./settings";
@@ -60,6 +61,7 @@ export function startFlow(root: HTMLElement): void {
   let cameraFailureName = "";
   let cleanupScreen: (() => void) | null = null;
   let cleanupLegal: (() => void) | null = null;
+  let cleanupSceneOverlay: (() => void) | null = null;
   let pushedLegalRoute = false;
 
   function hudLines(): string[] {
@@ -77,6 +79,9 @@ export function startFlow(root: HTMLElement): void {
         : "frame avg/p95 -",
       gpu ? `canvas ${gpu.canvasW}x${gpu.canvasH}` : "canvas -",
       gpu ? `sim ${gpu.simW}x${gpu.simH}` : "sim -",
+      gpu ? `scene ${gpu.scene}` : "scene -",
+      gpu ? `steps/frame ${gpu.stepsPerFrame}` : "steps/frame -",
+      gpu ? `sim format ${gpu.simFormat}` : "sim format -",
       gpu ? `view ${gpu.debugView}${gpu.baseline ? " (baseline)" : ""}` : "view -",
       gpu ? `float targets ${gpu.floatTargets}` : "float targets -",
       gpu ? `renderer ${gpu.renderer}` : "renderer -",
@@ -124,7 +129,26 @@ export function startFlow(root: HTMLElement): void {
     }
   }
 
+  function closeSceneOverlay(): void {
+    cleanupSceneOverlay?.();
+    cleanupSceneOverlay = null;
+  }
+
+  function openSceneOverlay(): void {
+    if (cleanupSceneOverlay) return;
+    cleanupSceneOverlay = renderSceneSelect(
+      overlayHost,
+      (scene) => {
+        saveSettings({ scene });
+        session?.setScene(scene);
+        closeSceneOverlay();
+      },
+      closeSceneOverlay,
+    );
+  }
+
   function go(state: FlowState): void {
+    closeSceneOverlay();
     cleanupScreen?.();
     cleanupScreen = null;
     const retry = (): void => go("requestCamera");
@@ -185,14 +209,24 @@ export function startFlow(root: HTMLElement): void {
         }
         const canvas = h("canvas", { class: "mirror" });
         document.body.append(canvas);
-        const created = createMirrorSession({ canvas, video: camera.video });
+        const created = createMirrorSession({
+          canvas,
+          video: camera.video,
+          scene: loadSettings().scene,
+        });
         if (created === null) {
           canvas.remove();
           go("noWebgl");
           break;
         }
         session = created;
+        const toolbar = new Toolbar(root, loadSettings(), {
+          onScene: openSceneOverlay,
+          onCleanGlass: () => created.cleanGlass(),
+          onBrush: () => undefined,
+        });
         cleanupScreen = () => {
+          toolbar.dispose();
           created.dispose();
           canvas.remove();
           session = null;

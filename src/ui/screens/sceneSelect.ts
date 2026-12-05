@@ -14,7 +14,12 @@ const SCENES: { id: SceneId; title: string; blurb: string }[] = [
   },
 ];
 
-export function renderSceneSelect(root: HTMLElement, onPick: (s: SceneId) => void): () => void {
+// onCancel is given when the screen is an overlay over a running mirror.
+export function renderSceneSelect(
+  root: HTMLElement,
+  onPick: (s: SceneId) => void,
+  onCancel?: () => void,
+): () => void {
   const cards = h("div", { class: "scene-cards" });
   for (const scene of SCENES) {
     cards.append(
@@ -28,6 +33,13 @@ export function renderSceneSelect(root: HTMLElement, onPick: (s: SceneId) => voi
   }
   const screen = h("section", { class: "screen" }, h("h1", {}, "Choose a scene"), cards);
   root.append(screen);
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === "Escape") onCancel?.();
+  };
+  if (onCancel) window.addEventListener("keydown", onKeyDown);
   cards.querySelector("button")?.focus();
-  return () => screen.remove();
+  return () => {
+    window.removeEventListener("keydown", onKeyDown);
+    screen.remove();
+  };
 }

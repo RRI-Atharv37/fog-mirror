@@ -2,12 +2,13 @@ import { createGl, detectCaps, type GpuCaps } from "../gl/context";
 import { PointerInput } from "../input/pointerInput";
 import { computeCrop } from "../media/mirrorSpace";
 import { Renderer, type DebugView } from "../render/renderer";
+import { PRESETS } from "../sim/presets";
 import { Simulation } from "../sim/simulation";
 import { StampQueue } from "../sim/stamps";
 import { hideHint, showHint } from "../ui/hints";
 import { debugLog, isDebug } from "./debug";
 import { FrameClock, type FrameStats } from "./frameClock";
-import { loadSettings } from "./settings";
+import { loadSettings, type SceneId } from "./settings";
 
 const MAX_PIXEL_RATIO = 1.5;
 const MAX_LONG_SIDE_PX = 2560;
@@ -25,9 +26,14 @@ export interface MirrorStats extends FrameStats {
   simH: number;
   debugView: DebugView;
   baseline: boolean;
+  scene: SceneId;
+  stepsPerFrame: number;
+  simFormat: GpuCaps["floatTargets"];
 }
 
 export interface MirrorSession {
+  setScene(scene: SceneId): void;
+  cleanGlass(): void;
   getStats(): MirrorStats;
   dispose(): void;
 }
@@ -35,14 +41,18 @@ export interface MirrorSession {
 export function createMirrorSession(opts: {
   canvas: HTMLCanvasElement;
   video: HTMLVideoElement;
+  scene: SceneId;
 }): MirrorSession | null {
   const { canvas, video } = opts;
+  let scene = opts.scene;
   const created = createGl(canvas);
   if (created === null) return null;
   const { gl } = created;
   let caps = created.caps;
   let renderer: Renderer | null = new Renderer(gl);
   let sim: Simulation | null = new Simulation(gl, caps);
+  sim.setPreset(PRESETS[scene], true);
+  let cleanRequested = false;
   const stamps = new StampQueue();
   const pointer = new PointerInput(canvas, () => loadSettings().brushSize);
   const clock = new FrameClock();
@@ -92,7 +102,8 @@ export function createMirrorSession(opts: {
     }
     const aspect = canvas.width / canvas.height;
     pointer.emit(stamps, aspect);
-    sim.step(dt, stamps, aspect);
+    sim.step(dt, stamps, aspect, { fogAllRate: 0, cleanOil: cleanRequested });
+    cleanRequested = false;
     renderer.render(sim.state, {
       crop: computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
       debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
@@ -118,6 +129,7 @@ export function createMirrorSession(opts: {
     caps = detectCaps(gl);
     renderer = new Renderer(gl);
     sim = new Simulation(gl, caps);
+    sim.setPreset(PRESETS[scene], true);
     fitCanvas();
     newVideoFrame = true;
     lost = false;
@@ -171,7 +183,17 @@ export function createMirrorSession(opts: {
       simH: sim?.size.height ?? 0,
       debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
       baseline,
+      scene,
+      stepsPerFrame: sim?.stepsLastFrame ?? 0,
+      simFormat: sim?.format ?? caps.floatTargets,
     }),
+    setScene(next) {
+      scene = next;
+      sim?.setPreset(PRESETS[next], true);
+    },
+    cleanGlass() {
+      cleanRequested = true;
+    },
     dispose() {
       cancelAnimationFrame(rafId);
       window.clearTimeout(restoreTimer);
