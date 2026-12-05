@@ -433,6 +433,8 @@ export function createMirrorSession(opts: {
 
   // Called with the canvas laid out by CSS; the backing store follows it.
   function fitCanvas(): void {
+    // A size change mid-clip corrupts the file or stops the recorder; CSS keeps stretching the canvas.
+    if (recorder.capturing) return;
     const ratio = Math.min(window.devicePixelRatio, MAX_PIXEL_RATIO);
     let w = Math.max(1, Math.round(canvas.clientWidth * ratio));
     let h = Math.max(1, Math.round(canvas.clientHeight * ratio));
@@ -724,6 +726,7 @@ export function createMirrorSession(opts: {
 
   const resizeObserver = new ResizeObserver(fitCanvas);
   resizeObserver.observe(canvas);
+  recorder.onEnded = fitCanvas;
   watchPixelRatio();
   applyTier(tier, true);
   fitCanvas();

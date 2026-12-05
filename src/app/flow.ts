@@ -248,10 +248,21 @@ export function startFlow(root: HTMLElement): void {
   function toggleRecording(active: MirrorSession): void {
     const { recorder } = active;
     if (!recorder.recording) {
-      recorder.start();
+      try {
+        recorder.start();
+      } catch (err) {
+        debugLog("recording could not start", err);
+        showHint("record-failed", "Recording failed.", { durationMs: 4000 });
+        return;
+      }
       toolbar?.setRecording(() => recorder.elapsedMs);
       return;
     }
+    finishRecording(active);
+  }
+
+  function finishRecording(active: MirrorSession): void {
+    const { recorder } = active;
     toolbar?.setRecording(null);
     recorder.stop().then(
       (clip) => {
@@ -417,6 +428,7 @@ export function startFlow(root: HTMLElement): void {
         }
         session = created;
         created.recorder.onLimit = () => toggleRecording(created);
+        created.recorder.onAutoStop = () => finishRecording(created);
         // An installation has no controls and no capture path at all.
         toolbar = isKiosk()
           ? null
