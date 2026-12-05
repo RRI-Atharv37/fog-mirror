@@ -9,6 +9,7 @@ import { renderLegal, type LegalPage } from "../ui/screens/legal";
 import { renderSceneSelect } from "../ui/screens/sceneSelect";
 import { Toolbar } from "../ui/toolbar";
 import { debugLog, isDebug, onDebugChange } from "./debug";
+import { PerceptionClient } from "../perception/perceptionClient";
 import { createMirrorSession, type MirrorSession } from "./mirrorSession";
 import { loadSettings, saveSettings } from "./settings";
 
@@ -63,6 +64,7 @@ export function startFlow(root: HTMLElement): void {
   let cleanupLegal: (() => void) | null = null;
   let cleanupSceneOverlay: (() => void) | null = null;
   let pushedLegalRoute = false;
+  let perception: Promise<PerceptionClient> | null = null;
 
   function hudLines(): string[] {
     const track = camera?.stream.getVideoTracks()[0];
@@ -85,6 +87,11 @@ export function startFlow(root: HTMLElement): void {
       gpu ? `view ${gpu.debugView}${gpu.baseline ? " (baseline)" : ""}` : "view -",
       gpu ? `float targets ${gpu.floatTargets}` : "float targets -",
       gpu ? `renderer ${gpu.renderer}` : "renderer -",
+      `tracking ${gpu?.perception?.backend ?? "-"}`,
+      `hand ms ${gpu?.perception?.handMs.toFixed(1) ?? "-"}`,
+      `face ms ${gpu?.perception?.faceMs.toFixed(1) ?? "-"}`,
+      `perception Hz ${gpu?.perception?.hz.toFixed(1) ?? "-"}`,
+      `latency ms ${gpu?.perception?.latencyMs.toFixed(1) ?? "-"}`,
       `camera ${cameraLine}`,
       `mic ${micLine}`,
       `mic constraints ignored: ${ignored}`,
@@ -197,6 +204,10 @@ export function startFlow(root: HTMLElement): void {
           }, debugLog);
         break;
       case "sceneSelect":
+        // Model loading overlaps with the scene choice so tracking is often
+        // ready by the time the mirror appears.
+        perception ??= PerceptionClient.create();
+        perception.catch(debugLog);
         cleanupScreen = renderSceneSelect(screenHost, (scene) => {
           saveSettings({ scene });
           go("mirror");
@@ -213,7 +224,10 @@ export function startFlow(root: HTMLElement): void {
           canvas,
           video: camera.video,
           scene: loadSettings().scene,
+          perception: perception ?? PerceptionClient.create(),
+          startPerception: () => PerceptionClient.create(),
         });
+        perception = null;
         if (created === null) {
           canvas.remove();
           go("noWebgl");
