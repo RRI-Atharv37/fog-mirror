@@ -1,19 +1,30 @@
 import { createGl, detectCaps, type GpuCaps } from "../gl/context";
+import { PointerInput } from "../input/pointerInput";
 import { computeCrop } from "../media/mirrorSpace";
-import { Renderer } from "../render/renderer";
+import { Renderer, type DebugView } from "../render/renderer";
+import { Simulation } from "../sim/simulation";
+import { StampQueue } from "../sim/stamps";
 import { hideHint, showHint } from "../ui/hints";
 import { debugLog, isDebug } from "./debug";
 import { FrameClock, type FrameStats } from "./frameClock";
+import { loadSettings } from "./settings";
 
 const MAX_PIXEL_RATIO = 1.5;
 const MAX_LONG_SIDE_PX = 2560;
 const RESTORE_DELAY_MS = 1000;
+const SIM_SIZE = { simScale: 0.5, simMaxLong: 960 };
+const DEBUG_FILL_FOG = 0.9;
+const DEBUG_VIEWS: DebugView[] = ["none", "fog", "water", "oil"];
 
 export interface MirrorStats extends FrameStats {
   canvasW: number;
   canvasH: number;
   floatTargets: GpuCaps["floatTargets"];
   renderer: string;
+  simW: number;
+  simH: number;
+  debugView: DebugView;
+  baseline: boolean;
 }
 
 export interface MirrorSession {
@@ -31,7 +42,12 @@ export function createMirrorSession(opts: {
   const { gl } = created;
   let caps = created.caps;
   let renderer: Renderer | null = new Renderer(gl);
+  let sim: Simulation | null = new Simulation(gl, caps);
+  const stamps = new StampQueue();
+  const pointer = new PointerInput(canvas, () => loadSettings().brushSize);
   const clock = new FrameClock();
+  let debugViewIndex = 0;
+  let baseline = false;
 
   let rafId = 0;
   let lost = false;
@@ -63,18 +79,27 @@ export function createMirrorSession(opts: {
       canvas.height = h;
     }
     renderer?.resize(w, h);
+    sim?.resize(w, h, SIM_SIZE);
   }
 
   function frame(now: number): void {
     rafId = requestAnimationFrame(frame);
-    clock.tick(now);
-    if (renderer === null || video.videoWidth === 0) return;
+    const dt = clock.tick(now);
+    if (renderer === null || sim === null || video.videoWidth === 0) return;
     if (!hasFrameCallback || newVideoFrame) {
       renderer.uploadVideo(video);
       newVideoFrame = false;
     }
-    renderer.render({
+    const aspect = canvas.width / canvas.height;
+    pointer.emit(stamps, aspect);
+    sim.step(dt, stamps, aspect);
+    renderer.render(sim.state, {
       crop: computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
+      debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
+      baseline,
+      parallax: [0, 0],
+      time: now / 1000,
+      encode: sim.encode,
     });
   }
 
@@ -84,6 +109,7 @@ export function createMirrorSession(opts: {
     lost = true;
     cancelAnimationFrame(rafId);
     renderer = null;
+    sim = null;
     showHint("gl-lost", "Graphics reset, restoring...");
     debugLog("webgl context lost");
   }
@@ -91,6 +117,7 @@ export function createMirrorSession(opts: {
   function onContextRestored(): void {
     caps = detectCaps(gl);
     renderer = new Renderer(gl);
+    sim = new Simulation(gl, caps);
     fitCanvas();
     newVideoFrame = true;
     lost = false;
@@ -100,12 +127,29 @@ export function createMirrorSession(opts: {
   }
 
   function onKeyDown(event: KeyboardEvent): void {
-    if (event.key.toLowerCase() !== "l" || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
     if (!isDebug() || lost) return;
-    const ext = gl.getExtension("WEBGL_lose_context");
-    if (ext === null) return;
-    ext.loseContext();
-    restoreTimer = window.setTimeout(() => ext.restoreContext(), RESTORE_DELAY_MS);
+    switch (event.key.toLowerCase()) {
+      case "l": {
+        const ext = gl.getExtension("WEBGL_lose_context");
+        if (ext === null) return;
+        ext.loseContext();
+        restoreTimer = window.setTimeout(() => ext.restoreContext(), RESTORE_DELAY_MS);
+        break;
+      }
+      case "b":
+        baseline = !baseline;
+        break;
+      case "v":
+        debugViewIndex = (debugViewIndex + 1) % DEBUG_VIEWS.length;
+        break;
+      case "g":
+        sim?.fill(DEBUG_FILL_FOG);
+        break;
+      case "c":
+        sim?.fill(0);
+        break;
+    }
   }
 
   canvas.addEventListener("webglcontextlost", onContextLost);
@@ -123,6 +167,10 @@ export function createMirrorSession(opts: {
       canvasH: canvas.height,
       floatTargets: caps.floatTargets,
       renderer: caps.renderer,
+      simW: sim?.size.width ?? 0,
+      simH: sim?.size.height ?? 0,
+      debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
+      baseline,
     }),
     dispose() {
       cancelAnimationFrame(rafId);
@@ -133,8 +181,11 @@ export function createMirrorSession(opts: {
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
       window.removeEventListener("keydown", onKeyDown);
       hideHint("gl-lost");
+      pointer.dispose();
       renderer?.dispose();
       renderer = null;
+      sim?.dispose();
+      sim = null;
     },
   };
 }
