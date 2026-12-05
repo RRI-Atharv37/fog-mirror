@@ -168,7 +168,7 @@ export class PerceptionCore {
 
     this.calls += 1;
     const luma = this.calls % LUMA_EVERY_N_FRAMES === 0 ? this.measureLuma(image) : null;
-    return { t, hands, face, handMs, faceMs, luma };
+    return { t, hands, face, faceRan: runFace, handMs, faceMs, luma };
   }
 
   private measureLuma(image: ImageBitmap | OffscreenCanvas): number {

@@ -17,7 +17,12 @@ import { Toolbar } from "../ui/toolbar";
 import { debugLog, isDebug, onDebugChange } from "./debug";
 import { isKiosk } from "./kiosk";
 import { PerceptionClient } from "../perception/perceptionClient";
-import { createMirrorSession, SETTINGS_ROWS, type MirrorSession } from "./mirrorSession";
+import {
+  createMirrorSession,
+  SETTINGS_ROWS,
+  type MirrorAudio,
+  type MirrorSession,
+} from "./mirrorSession";
 import { loadSettings, saveSettings } from "./settings";
 
 type FlowState =
@@ -56,6 +61,7 @@ const MESSAGES = {
   micWeak: "Try blowing closer to your laptop's microphone.",
   noisy: "It's noisy here, so breath detection may misfire.",
   micFiltered: "Your browser is filtering the microphone, so breath detection may be weaker.",
+  micStopped: "The microphone stopped, so breath uses your lips only.",
 } as const;
 
 function hasWebgl2(): boolean {
@@ -77,7 +83,7 @@ export function startFlow(root: HTMLElement): void {
   let session: MirrorSession | null = null;
   let mic: MicResult | null = null;
   let micDenied = false;
-  let audio: { pipeline: AudioPipeline; scorer: BlowScorer } | null = null;
+  let audio: MirrorAudio | null = null;
   let cameraFailureName = "";
   let cleanupScreen: (() => void) | null = null;
   let cleanupLegal: (() => void) | null = null;
@@ -424,7 +430,19 @@ export function startFlow(root: HTMLElement): void {
               },
               settingsRows: SETTINGS_ROWS,
             });
+        // An unplugged or revoked microphone ends its track; breath falls back to the lips.
+        const micTrack = audio === null ? undefined : mic?.stream.getAudioTracks()[0];
+        const onMicEnded = (): void => {
+          created.setAudio(null);
+          audio?.pipeline.dispose();
+          audio = null;
+          if (mic) stopStream(mic.stream);
+          mic = null;
+          showHint("mic", MESSAGES.micStopped, { durationMs: MIC_HINT_MS });
+        };
+        micTrack?.addEventListener("ended", onMicEnded);
         cleanupScreen = () => {
+          micTrack?.removeEventListener("ended", onMicEnded);
           toolbar?.dispose();
           toolbar = null;
           created.dispose();

@@ -46,6 +46,10 @@ const TIER_HINT_MS = 2500;
 const TIER_LABEL: Record<TierId, string> = { high: "High", medium: "Medium", low: "Low" };
 const STAT_SMOOTHING = 0.1;
 const FACE_FRESH_MS = 300;
+// Face frames may be this many face periods apart (jitter, a dropped frame) and still count.
+const FACE_CADENCE_MARGIN = 2.5;
+// Audio frames arrive every ~11 ms; a gap this long means the context or the mic stopped.
+const AUDIO_STALE_MS = 300;
 const BREATH_MODE_REPORT_MS = 500;
 const FOG_ALL_RATE_PER_S = 1.2;
 const FOG_ALL_DURATION_MS = 800;
@@ -126,8 +130,15 @@ export interface MirrorStats extends FrameStats {
   tierAuto: boolean;
 }
 
+export interface MirrorAudio {
+  pipeline: AudioPipeline;
+  scorer: BlowScorer;
+}
+
 export interface MirrorSession {
   setScene(scene: SceneId): void;
+  /** Replaces the breath audio; null when the microphone stopped (the owner disposes the pipeline). */
+  setAudio(audio: MirrorAudio | null): void;
   /** null selects Auto. Shows a short hint, since only the user's own change calls this. */
   setTierOverride(tier: TierId | null): void;
   cleanGlass(): void;
@@ -153,7 +164,7 @@ export function createMirrorSession(opts: {
   startPerception: (startAfter?: Backend) => Promise<PerceptionClient>;
   /** Live brush radius of the primary hand while Auto is on. */
   onAutoBrush: (radius: number) => void;
-  audio: { pipeline: AudioPipeline; scorer: BlowScorer } | null;
+  audio: MirrorAudio | null;
   /** Called at most twice a second, only when the mode changed. */
   onBreathMode: (mode: BreathMode) => void;
   /** The camera track ended (unplugged or revoked); the owner shows a retry screen. */
@@ -198,14 +209,10 @@ export function createMirrorSession(opts: {
   const mouth = new MouthTracker();
   let reportedMode: BreathMode | null = null;
   let modeReportedAt = 0;
-  const scorer = opts.audio?.scorer ?? null;
+  let audio: MirrorAudio | null = null;
+  let scorer: BlowScorer | null = null;
   let lastFeatures: BreathFeatures | null = null;
-  if (opts.audio) {
-    opts.audio.pipeline.onFeatures = (f, t) => {
-      lastFeatures = f;
-      opts.audio?.scorer.push(f, t);
-    };
-  }
+  let lastFeaturesAt = Number.NEGATIVE_INFINITY;
   let ml: MlBreathDetector | null = null;
   let mlLoading = false;
   let fogAllUntil = 0;
@@ -260,7 +267,7 @@ export function createMirrorSession(opts: {
     if (r.hands.length > 0 || r.face !== null) presentAt = arrival;
     if (r.luma !== null) lastLuma = r.luma;
     // Only face frames carry a face; the frames between must not count as "lost".
-    mouth.update(r.face, crop, r.t);
+    mouth.update(r.face, r.faceRan, crop, r.t);
     const prev = perceptionStats;
     const hz = lastResultAt > 0 ? 1000 / (arrival - lastResultAt) : 0;
     lastResultAt = arrival;
@@ -275,35 +282,75 @@ export function createMirrorSession(opts: {
     };
   }
 
+  // A face is lost when a face-detection frame found none, not when time passes:
+  // slow backends run face detection only every few hundred ms. The ceiling still
+  // ends a face whose frames stopped arriving.
+  function isFaceFresh(now: number, faceEvery: number): boolean {
+    const seen = mouth.lastSeen;
+    if (seen === 0 || seen < mouth.lastRun) return false;
+    const hz = perceptionStats?.hz ?? 0;
+    const cadenceMs = hz > 0 ? FACE_CADENCE_MARGIN * faceEvery * (1000 / hz) : 0;
+    return now - seen < Math.max(FACE_FRESH_MS, cadenceMs);
+  }
+
+  function setAudio(next: MirrorAudio | null): void {
+    if (audio !== null) audio.pipeline.onFeatures = () => {};
+    ml?.dispose();
+    ml = null;
+    audio = next;
+    scorer = next?.scorer ?? null;
+    lastFeatures = null;
+    lastFeaturesAt = Number.NEGATIVE_INFINITY;
+    if (next === null) return;
+    next.pipeline.onFeatures = (f, t) => {
+      lastFeatures = f;
+      lastFeaturesAt = performance.now();
+      next.scorer.push(f, t);
+    };
+    if (loadSettings().mlBreath) setMlBreath(true);
+  }
+
   function setMlBreath(on: boolean): void {
     if (!on) {
       ml?.dispose();
       ml = null;
       return;
     }
-    if (opts.audio === null || ml !== null || mlLoading) return;
+    if (audio === null || ml !== null || mlLoading) return;
     mlLoading = true;
     showHint("ml-loading", "Loading the ML breath detector...");
-    MlBreathDetector.create(opts.audio.pipeline).then(
+    const loadingFor = audio;
+    MlBreathDetector.create(audio.pipeline).then(
       (detector) => {
         mlLoading = false;
         hideHint("ml-loading");
-        // The user may have switched it off, or left, while the model loaded.
-        if (disposed || !loadSettings().mlBreath) detector.dispose();
-        else ml = detector;
+        // The user may have switched it off, left, or lost the microphone while the model loaded.
+        if (disposed || audio !== loadingFor || !loadSettings().mlBreath) {
+          detector.dispose();
+          return;
+        }
+        ml = detector;
+        detector.onFailed = () => {
+          if (ml !== detector) return;
+          detector.dispose();
+          ml = null;
+          revertMlBreath();
+        };
       },
       (err: unknown) => {
         mlLoading = false;
         hideHint("ml-loading");
         debugLog("ml breath detector failed", err);
-        saveSettings({ mlBreath: false });
-        showHint(
-          "ml-failed",
-          "The ML breath detector couldn't load, so the built-in one is used.",
-          { durationMs: ML_FAILED_HINT_MS },
-        );
+        revertMlBreath();
       },
     );
+  }
+
+  function revertMlBreath(): void {
+    saveSettings({ mlBreath: false });
+    showHint("ml-failed", "The ML breath detector couldn't load, so the built-in one is used.", {
+      durationMs: ML_FAILED_HINT_MS,
+    });
   }
 
   function showTrackingFailed(): void {
@@ -467,13 +514,20 @@ export function createMirrorSession(opts: {
       reportedAutoBrush = primaryRadius;
       opts.onAutoBrush(primaryRadius);
     }
-    const faceFresh = mouth.lastSeen > 0 && now - mouth.lastSeen < FACE_FRESH_MS;
+    const faceFresh = isFaceFresh(now, spec.faceEvery);
     if (ml !== null && scorer !== null && lastFeatures !== null) {
       ml.update(lastFeatures.rmsDb, scorer.calibration.noiseFloorDb, now);
     }
-    const audioLikelihood = ml !== null ? ml.likelihood : (scorer?.likelihood ?? null);
+    // The likelihoods only change when audio arrives; without it they would hold
+    // their last value, so a breath that was on would keep fogging.
+    const audioFresh = now - lastFeaturesAt <= AUDIO_STALE_MS;
+    const audioLikelihood = !audioFresh
+      ? null
+      : ml !== null
+        ? ml.likelihood
+        : (scorer?.likelihood ?? null);
     fusion.update(now, audioLikelihood, mouth.state, faceFresh);
-    fusion.emit(stamps, dt);
+    fusion.emit(stamps, dt, aspect);
     if (fusion.mode !== reportedMode && now - modeReportedAt >= BREATH_MODE_REPORT_MS) {
       reportedMode = fusion.mode;
       modeReportedAt = now;
@@ -632,7 +686,7 @@ export function createMirrorSession(opts: {
   resizeObserver.observe(canvas);
   applyTier(tier);
   fitCanvas();
-  if (initial.mlBreath) setMlBreath(true);
+  setAudio(opts.audio);
   rafId = requestAnimationFrame(frame);
 
   return {
@@ -688,14 +742,13 @@ export function createMirrorSession(opts: {
       brush.auto = auto;
     },
     setMlBreath,
+    setAudio,
     cleanGlass() {
       cleanRequested = true;
     },
     dispose() {
       disposed = true;
-      if (opts.audio) opts.audio.pipeline.onFeatures = () => {};
-      ml?.dispose();
-      ml = null;
+      setAudio(null);
       hideHint("ml-loading");
       client?.dispose();
       client = null;

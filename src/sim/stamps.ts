@@ -9,7 +9,8 @@ export const enum StampKind {
   Water = 4,
 }
 
-// Breath: p0 = centre, p1 = major-axis unit vector, radius = sigmaMinor,
+// Breath: p0 = centre, p1 = major-axis unit vector in aspect-corrected space
+// (x in screen heights, so it is not scaled by aspect), radius = sigmaMinor,
 // aux = sigmaMajor, strength = rate per second. Other kinds: p0 -> p1 segment.
 export interface Stamp {
   kind: StampKind;

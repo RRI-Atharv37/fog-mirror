@@ -154,7 +154,8 @@ export class BreathFusion {
     if (!this.isOn) this.onSeconds = 0;
   }
 
-  emit(queue: StampQueue, dt: number): void {
+  /** `aspect` is width / height of the glass. */
+  emit(queue: StampQueue, dt: number, aspect: number): void {
     if (!this.isOn || this.loc === null || this.currentMode === "none") return;
     this.onSeconds += dt;
     const sigmaMinor =
@@ -171,7 +172,8 @@ export class BreathFusion {
     }
     queue.push({
       kind: StampKind.Breath,
-      p0: [this.loc[0] + YAW_SHIFT_PER_RAD * this.yaw, this.loc[1] + YAW_SHIFT_Y],
+      // loc is in screen widths and the shift in screen heights.
+      p0: [this.loc[0] + (YAW_SHIFT_PER_RAD * this.yaw) / aspect, this.loc[1] + YAW_SHIFT_Y],
       p1: axis,
       radius: sigmaMinor,
       strength: STRENGTH_GAIN * this.b,

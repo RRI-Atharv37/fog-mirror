@@ -46,7 +46,8 @@ void main() {
     float strength = sb.z;
 
     if (kind == KIND_BREATH) {
-      vec2 axis = normalize(sa.zw * aspect);
+      // Already a direction in aspect-corrected space; scaling it again would flatten the tilt.
+      vec2 axis = normalize(sa.zw);
       vec2 rel = q - a;
       float along = dot(rel, axis) / sb.w;
       float across = dot(rel, vec2(-axis.y, axis.x)) / r;

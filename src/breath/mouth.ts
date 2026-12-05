@@ -79,18 +79,26 @@ export class MouthTracker {
   private readonly headFilter = new OneEuro2(HEAD_MIN_CUTOFF_HZ, HEAD_BETA, D_CUTOFF_HZ);
   private filtered: MouthState | null = null;
   private seenAt = 0;
+  private ranAt = 0;
 
   /** performance.now() of the last frame that contained a face; 0 before any. */
   get lastSeen(): number {
     return this.seenAt;
   }
 
+  /** performance.now() of the last frame that ran face detection; 0 before any. */
+  get lastRun(): number {
+    return this.ranAt;
+  }
+
   get state(): MouthState | null {
     return this.filtered;
   }
 
-  /** Call only for frames that ran face detection; a null face is ignored. */
-  update(face: FaceObs | null, crop: CoverCrop, t: number): void {
+  /** Frames without face detection change nothing; a face-run frame without a face marks it lost. */
+  update(face: FaceObs | null, faceRan: boolean, crop: CoverCrop, t: number): void {
+    if (!faceRan) return;
+    this.ranAt = t;
     if (face === null) return;
     const raw = measureMouth(face, crop, t);
     const gapMs = t - this.seenAt;

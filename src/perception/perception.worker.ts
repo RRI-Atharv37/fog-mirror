@@ -32,6 +32,7 @@ scope.onmessage = (event: MessageEvent<ToWorker>): void => {
             t: msg.t,
             hands: [],
             face: null,
+            faceRan: false,
             handMs: 0,
             faceMs: 0,
             luma: null,

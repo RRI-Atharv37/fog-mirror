@@ -24,6 +24,8 @@ export interface PerceptionResult {
   t: number;
   hands: HandObs[];
   face: FaceObs | null;
+  /** Face detection ran on this frame; a null face then means no face was in view. */
+  faceRan: boolean;
   handMs: number;
   faceMs: number;
   /** Mean Rec.709 luma 0..1 of a 16x9 downscale, every 30th frame only. */
