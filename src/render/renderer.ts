@@ -6,8 +6,8 @@ import { BlurPyramid } from "./blurPyramid";
 import COMPOSITE_FRAG from "./shaders/composite.frag.glsl?raw";
 
 const HAVE_CURRENT_DATA = 2;
-// The composite shader declares uLevel0..uLevel4; tiers change this in S11.
-const PYRAMID_LEVELS = 5;
+// The composite shader declares uLevel0..uLevel4; a tier uses this many or fewer.
+const MAX_PYRAMID_LEVELS = 5;
 
 export type DebugView = "none" | "fog" | "water" | "oil";
 
@@ -31,6 +31,8 @@ export class Renderer {
   private readonly videoTex: WebGLTexture;
   private width = 1;
   private height = 1;
+  private pyramidLevels = MAX_PYRAMID_LEVELS;
+  private pyramidBase: 0.5 | 0.25 = 0.5;
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
@@ -80,7 +82,13 @@ export class Renderer {
     if (width === this.width && height === this.height) return;
     this.width = width;
     this.height = height;
-    this.pyramid.resize(width, height, PYRAMID_LEVELS);
+    this.pyramid.resize(width, height, this.pyramidLevels, this.pyramidBase);
+  }
+
+  setPyramid(levels: number, baseScale: 0.5 | 0.25): void {
+    this.pyramidLevels = levels;
+    this.pyramidBase = baseScale;
+    this.pyramid.resize(this.width, this.height, levels, baseScale);
   }
 
   dispose(): void {

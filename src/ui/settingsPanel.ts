@@ -1,11 +1,14 @@
-import { loadSettings, type Settings } from "../app/settings";
+import { loadSettings, type Settings, type TierId } from "../app/settings";
 import { h } from "./dom";
 
-export interface SettingsRow {
-  id: keyof Settings;
-  label: string;
-  kind: "switch";
-}
+export type SettingsRow =
+  | { id: keyof Settings; label: string; kind: "switch" }
+  | {
+      id: "tierOverride";
+      label: string;
+      kind: "select";
+      options: { label: string; value: TierId | null }[];
+    };
 
 export class SettingsPanel {
   private readonly el: HTMLElement;
@@ -20,6 +23,24 @@ export class SettingsPanel {
     this.anchor = anchor;
     const current = loadSettings();
     const items = rows.map((row) => {
+      if (row.kind === "select") {
+        const selected = row.options.findIndex((o) => o.value === current[row.id]);
+        const select = h(
+          "select",
+          {
+            on: {
+              change: () => {
+                const option = row.options[select.selectedIndex];
+                if (option) onChange({ [row.id]: option.value });
+              },
+            },
+          },
+          ...row.options.map((o, i) =>
+            h("option", { value: String(i), selected: i === selected }, o.label),
+          ),
+        );
+        return h("label", { class: "settings-row" }, row.label, select);
+      }
       const box = h("input", {
         type: "checkbox",
         role: "switch",

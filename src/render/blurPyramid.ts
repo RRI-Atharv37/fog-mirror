@@ -21,12 +21,12 @@ export class BlurPyramid {
     return this.targets;
   }
 
-  // Level 0 is half the canvas: fog never needs the sharp image from here.
-  resize(canvasW: number, canvasH: number, levels: number): void {
+  // Level 0 is a fraction of the canvas: fog never needs the sharp image from here.
+  resize(canvasW: number, canvasH: number, levels: number, baseScale: 0.5 | 0.25): void {
     for (const t of this.targets) disposeTarget(this.gl, t);
     this.targets = [];
-    let w = Math.max(1, Math.round(canvasW / 2));
-    let h = Math.max(1, Math.round(canvasH / 2));
+    let w = Math.max(1, Math.round(canvasW * baseScale));
+    let h = Math.max(1, Math.round(canvasH * baseScale));
     for (let i = 0; i < levels; i++) {
       this.targets.push(createTarget(this.gl, w, h, "rgba8", "linear"));
       w = Math.max(1, Math.round(w / 2));

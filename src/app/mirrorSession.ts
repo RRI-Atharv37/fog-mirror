@@ -23,15 +23,20 @@ import { Overlay } from "../ui/overlay";
 import type { SettingsRow } from "../ui/settingsPanel";
 import { debugLog, isDebug } from "./debug";
 import { FrameClock, type FrameStats } from "./frameClock";
-import { loadSettings, type SceneId } from "./settings";
+import { TierGovernor, TIERS } from "./qualityTiers";
+import { loadSettings, type SceneId, type TierId } from "./settings";
 
 const MAX_PIXEL_RATIO = 1.5;
 const MAX_LONG_SIDE_PX = 2560;
 const RESTORE_DELAY_MS = 1000;
-const SIM_SIZE = { simScale: 0.5, simMaxLong: 960 };
 const DEBUG_FILL_FOG = 0.9;
-const FACE_EVERY = 2;
-const PERCEPTION_WIDTH_PX = 640;
+const START_TIER: TierId = "medium";
+const LOW_LIGHT_LUMA = 0.22;
+const LOW_LIGHT_AFTER_MS = 3000;
+const LOW_LIGHT_HINT_EVERY_MS = 60_000;
+const LOW_LIGHT_HINT_MS = 8000;
+const TIER_HINT_MS = 2500;
+const TIER_LABEL: Record<TierId, string> = { high: "High", medium: "Medium", low: "Low" };
 const STAT_SMOOTHING = 0.1;
 const FACE_FRESH_MS = 300;
 const BREATH_MODE_REPORT_MS = 500;
@@ -47,7 +52,20 @@ const DROPLETS_ENABLED = new URLSearchParams(location.search).get("droplets") !=
 const DEBUG_VIEWS: DebugView[] = ["none", "fog", "water", "oil"];
 
 /** Rows of the toolbar settings panel; later sprints add theirs here. */
-export const SETTINGS_ROWS: SettingsRow[] = [{ id: "parallax", label: "Parallax", kind: "switch" }];
+export const SETTINGS_ROWS: SettingsRow[] = [
+  { id: "parallax", label: "Parallax", kind: "switch" },
+  {
+    id: "tierOverride",
+    label: "Quality",
+    kind: "select",
+    options: [
+      { label: "Auto", value: null },
+      { label: "High", value: "high" },
+      { label: "Medium", value: "medium" },
+      { label: "Low", value: "low" },
+    ],
+  },
+];
 
 export interface PerceptionStats {
   backend: string;
@@ -82,10 +100,14 @@ export interface MirrorStats extends FrameStats {
   brushRadius: number;
   stepsPerFrame: number;
   simFormat: GpuCaps["floatTargets"];
+  tier: TierId;
+  tierAuto: boolean;
 }
 
 export interface MirrorSession {
   setScene(scene: SceneId): void;
+  /** null selects Auto. Shows a short hint, since only the user's own change calls this. */
+  setTierOverride(tier: TierId | null): void;
   cleanGlass(): void;
   setBrush(size: number, auto: boolean): void;
   getStats(): MirrorStats;
@@ -109,6 +131,8 @@ export function createMirrorSession(opts: {
   audio: { pipeline: AudioPipeline; scorer: BlowScorer } | null;
   /** Called at most twice a second, only when the mode changed. */
   onBreathMode: (mode: BreathMode) => void;
+  /** The camera track ended (unplugged or revoked); the owner shows a retry screen. */
+  onCameraEnded: () => void;
 }): MirrorSession | null {
   const { canvas, video } = opts;
   let scene = opts.scene;
@@ -119,13 +143,20 @@ export function createMirrorSession(opts: {
   let renderer: Renderer | null = new Renderer(gl);
   let sim: Simulation | null = new Simulation(gl, caps);
   sim.setPreset(PRESETS[scene], true);
-  sim.setDroplets(DROPLETS_ENABLED);
   let cleanRequested = false;
   let stillRequests: { resolve: (blob: Blob) => void; reject: (err: unknown) => void }[] = [];
   const recorder = new ClipRecorder(canvas);
   const timelapse = new Timelapse(canvas);
   const stamps = new StampQueue();
   const initial = loadSettings();
+  const governor = new TierGovernor(initial.tierOverride ?? START_TIER, initial.tierOverride);
+  // Fog 0..1.2 and water 0..3 are squeezed into 8 bits there; High would not look better.
+  if (caps.floatTargets === "rgba8") governor.setCeiling("medium");
+  let tier = governor.current;
+  let lastFrameAt = 0;
+  let presentAt = performance.now();
+  let lastLuma: number | null = null;
+  let lastLowLightHintAt = Number.NEGATIVE_INFINITY;
   const brush = { size: initial.brushSize, auto: initial.brushAuto };
   const pointer = new PointerInput(canvas, () => brush.size);
   const emitters = [new StrokeEmitter(), new StrokeEmitter()];
@@ -187,6 +218,8 @@ export function createMirrorSession(opts: {
     const arrival = performance.now();
     const crop = computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height);
     tracker.update(r, crop);
+    if (r.hands.length > 0 || r.face !== null) presentAt = arrival;
+    if (r.luma !== null) lastLuma = r.luma;
     // Only face frames carry a face; the frames between must not count as "lost".
     mouth.update(r.face, crop, r.t);
     const prev = perceptionStats;
@@ -229,6 +262,11 @@ export function createMirrorSession(opts: {
           return;
         }
         client = created;
+        // Slower backends cannot feed the faster tiers' cadence.
+        if (created.backend === "main-cpu") governor.setCeiling("low");
+        else if (created.backend === "worker-cpu") governor.demoteTo("low", performance.now());
+        applyTier(governor.current);
+        presentAt = performance.now();
         created.onResult = onPerceptionResult;
         created.onFailed = onPerceptionFailed;
       },
@@ -261,19 +299,53 @@ export function createMirrorSession(opts: {
     }
     overlay.resize(w, h);
     renderer?.resize(w, h);
-    sim?.resize(w, h, SIM_SIZE);
+    sim?.resize(w, h, TIERS[tier]);
+  }
+
+  // The sim keeps its state across a resize (it is resampled), so a tier
+  // change never wipes the glass.
+  function applyTier(next: TierId): void {
+    tier = next;
+    const spec = TIERS[next];
+    renderer?.setPyramid(spec.pyramidLevels, spec.pyramidBase);
+    sim?.setDroplets(spec.droplets && DROPLETS_ENABLED);
+    sim?.resize(canvas.width, canvas.height, spec);
+    debugLog("quality tier", next);
+  }
+
+  function checkLowLight(now: number): void {
+    if (
+      lastLuma !== null &&
+      lastLuma < LOW_LIGHT_LUMA &&
+      now - presentAt > LOW_LIGHT_AFTER_MS &&
+      now - lastLowLightHintAt > LOW_LIGHT_HINT_EVERY_MS
+    ) {
+      lastLowLightHintAt = now;
+      showHint("low-light", "More light on your face and hands will help tracking.", {
+        durationMs: LOW_LIGHT_HINT_MS,
+      });
+    }
   }
 
   function frame(now: number): void {
     rafId = requestAnimationFrame(frame);
     const dt = clock.tick(now);
+    const intervalMs = lastFrameAt === 0 ? 0 : now - lastFrameAt;
+    lastFrameAt = now;
     if (renderer === null || sim === null || video.videoWidth === 0) return;
+    if (intervalMs > 0) {
+      const next = governor.update(intervalMs, now, recorder.recording);
+      if (next !== null) applyTier(next);
+    }
+    checkLowLight(now);
     if (!hasFrameCallback || newVideoFrame) {
       renderer.uploadVideo(video);
       newVideoFrame = false;
     }
-    if (client !== null && (!hasFrameCallback || freshForPerception)) {
-      if (client.submit(video, submitCount % FACE_EVERY === 0, PERCEPTION_WIDTH_PX)) {
+    const spec = TIERS[tier];
+    // Hidden tabs usually stop rAF anyway; this covers browsers that keep ticking.
+    if (!document.hidden && client !== null && (!hasFrameCallback || freshForPerception)) {
+      if (client.submit(video, submitCount % spec.faceEvery === 0, spec.cameraWidthPx)) {
         freshForPerception = false;
         submitCount += 1;
       }
@@ -332,7 +404,7 @@ export function createMirrorSession(opts: {
     });
     cleanRequested = false;
     const head = mouth.state?.headPos;
-    if (head && faceFresh && loadSettings().parallax) {
+    if (head && faceFresh && spec.parallax && loadSettings().parallax) {
       parallax[0] = (head[0] - HEAD_REST[0]) * PARALLAX_GAIN;
       parallax[1] = (head[1] - HEAD_REST[1]) * PARALLAX_GAIN;
     } else {
@@ -345,7 +417,7 @@ export function createMirrorSession(opts: {
       debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
       baseline,
       parallax: [parallax[0], parallax[1]],
-      droplets: DROPLETS_ENABLED,
+      droplets: spec.droplets && DROPLETS_ENABLED,
       simSize: sim.size,
       time: now / 1000,
       encode: sim.encode,
@@ -356,7 +428,7 @@ export function createMirrorSession(opts: {
       const png = captureStill(canvas);
       for (const request of waiting) png.then(request.resolve, request.reject);
     }
-    timelapse.sample(now);
+    if (!document.hidden) timelapse.sample(now);
   }
 
   function onContextLost(event: Event): void {
@@ -375,7 +447,8 @@ export function createMirrorSession(opts: {
     renderer = new Renderer(gl);
     sim = new Simulation(gl, caps);
     sim.setPreset(PRESETS[scene], true);
-    sim.setDroplets(DROPLETS_ENABLED);
+    if (caps.floatTargets === "rgba8") governor.setCeiling("medium");
+    applyTier(governor.current);
     fitCanvas();
     newVideoFrame = true;
     lost = false;
@@ -413,8 +486,22 @@ export function createMirrorSession(opts: {
   canvas.addEventListener("webglcontextlost", onContextLost);
   canvas.addEventListener("webglcontextrestored", onContextRestored);
   window.addEventListener("keydown", onKeyDown);
+  // After a hidden spell nothing was tracked, which is not a sign of poor light.
+  function onVisibilityChange(): void {
+    if (!document.hidden) presentAt = performance.now();
+  }
+  document.addEventListener("visibilitychange", onVisibilityChange);
+
+  const cameraTracks =
+    video.srcObject instanceof MediaStream ? video.srcObject.getVideoTracks() : [];
+  const onTrackEnded = (): void => {
+    if (!disposed) opts.onCameraEnded();
+  };
+  for (const track of cameraTracks) track.addEventListener("ended", onTrackEnded);
+
   const resizeObserver = new ResizeObserver(fitCanvas);
   resizeObserver.observe(canvas);
+  applyTier(tier);
   fitCanvas();
   rafId = requestAnimationFrame(frame);
 
@@ -450,7 +537,16 @@ export function createMirrorSession(opts: {
       brushRadius: brush.auto ? reportedAutoBrush : brush.size,
       stepsPerFrame: sim?.stepsLastFrame ?? 0,
       simFormat: sim?.format ?? caps.floatTargets,
+      tier,
+      tierAuto: governor.auto,
     }),
+    setTierOverride(next) {
+      governor.setOverride(next);
+      applyTier(governor.current);
+      showHint("quality", `Quality: ${next === null ? "Auto" : TIER_LABEL[governor.current]}`, {
+        durationMs: TIER_HINT_MS,
+      });
+    },
     setScene(next) {
       scene = next;
       sim?.setPreset(PRESETS[next], true);
@@ -479,6 +575,10 @@ export function createMirrorSession(opts: {
         video.cancelVideoFrameCallback(perceptionCallbackId);
       }
       resizeObserver.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      for (const track of cameraTracks) track.removeEventListener("ended", onTrackEnded);
+      hideHint("low-light");
+      hideHint("quality");
       canvas.removeEventListener("webglcontextlost", onContextLost);
       canvas.removeEventListener("webglcontextrestored", onContextRestored);
       window.removeEventListener("keydown", onKeyDown);

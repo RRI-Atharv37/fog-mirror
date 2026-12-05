@@ -26,6 +26,7 @@ type FlowState =
   | "noCamera"
   | "cameraBusy"
   | "cameraFailed"
+  | "cameraEnded"
   | "noWebgl"
   | "requestMic"
   | "sceneSelect"
@@ -47,6 +48,7 @@ const MESSAGES = {
     "Camera access is blocked. Allow the camera for this site (the camera icon in the address bar), then press Retry.",
   noCamera: "No camera found. Connect one and press Retry.",
   cameraBusy: "Your camera is in use by another app. Close it and press Retry.",
+  cameraEnded: "The camera stopped. Reconnect it and press Retry.",
   micDenied: "Microphone off: purse your lips and hold to fog the glass.",
   micWeak: "Try blowing closer to your laptop's microphone.",
   noisy: "It's noisy here, so breath detection may misfire.",
@@ -97,6 +99,7 @@ export function startFlow(root: HTMLElement): void {
       gpu ? `canvas ${gpu.canvasW}x${gpu.canvasH}` : "canvas -",
       gpu ? `sim ${gpu.simW}x${gpu.simH}` : "sim -",
       gpu ? `scene ${gpu.scene}` : "scene -",
+      gpu ? `tier ${gpu.tier}${gpu.tierAuto ? " (auto)" : ""}` : "tier -",
       gpu
         ? `breath ${gpu.breath.mode} a ${gpu.breath.audio.toFixed(2)} b ${gpu.breath.combined.toFixed(2)} ${gpu.breath.on ? "on" : "off"}`
         : "breath -",
@@ -274,6 +277,21 @@ export function startFlow(root: HTMLElement): void {
           retry,
         );
         break;
+      case "cameraEnded": {
+        // The microphone stays open, so Retry goes straight back to the mirror.
+        if (camera) {
+          for (const track of camera.stream.getTracks()) track.stop();
+          camera.video.remove();
+          camera = null;
+        }
+        cleanupScreen = renderFatal(screenHost, MESSAGES.cameraEnded, () => {
+          openCamera().then((handle) => {
+            camera = handle;
+            go(mic ? "calibrating" : "mirror");
+          }, onCameraError);
+        });
+        break;
+      }
       case "noWebgl":
         cleanupScreen = renderFatal(screenHost, MESSAGES.noWebgl);
         break;
@@ -335,6 +353,7 @@ export function startFlow(root: HTMLElement): void {
           onAutoBrush: (radius) => toolbar?.showAutoBrush(radius),
           audio,
           onBreathMode: (mode) => toolbar?.setBreathMode(mode),
+          onCameraEnded: () => go("cameraEnded"),
         });
         perception = null;
         if (created === null) {
@@ -352,6 +371,9 @@ export function startFlow(root: HTMLElement): void {
           onRecord: () => toggleRecording(created),
           onTimelapse: () => openTimelapsePanel(created),
           recordSupported: created.recorder.supported,
+          onSetting: (patch) => {
+            if (patch.tierOverride !== undefined) created.setTierOverride(patch.tierOverride);
+          },
           settingsRows: SETTINGS_ROWS,
         });
         cleanupScreen = () => {

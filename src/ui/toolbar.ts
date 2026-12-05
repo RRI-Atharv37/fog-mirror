@@ -24,6 +24,7 @@ export interface ToolbarHandlers {
   onRecord(): void;
   onTimelapse(): void;
   recordSupported: boolean;
+  onSetting(patch: Partial<Settings>): void;
   settingsRows: SettingsRow[];
 }
 
@@ -107,6 +108,7 @@ export class Toolbar {
     );
     this.panel = new SettingsPanel(settingsButton, handlers.settingsRows, (patch) => {
       saveSettings(patch);
+      handlers.onSetting(patch);
     });
     document.addEventListener("pointermove", this.wake);
     this.el.addEventListener("focusin", this.wake);

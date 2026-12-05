@@ -281,6 +281,10 @@ video.camera-source {
   border-radius: var(--radius);
 }
 
+.settings-row select {
+  margin-left: auto;
+}
+
 .settings-panel[hidden] {
   display: none;
 }
