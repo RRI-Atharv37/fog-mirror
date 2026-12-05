@@ -263,6 +263,12 @@ video.camera-source {
   pointer-events: none;
 }
 
+.toolbar .toolbar-badge {
+  font-size: 0.85em;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
 .toolbar label {
   display: flex;
   align-items: center;

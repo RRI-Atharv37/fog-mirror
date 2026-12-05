@@ -281,6 +281,7 @@ export function startFlow(root: HTMLElement): void {
           startPerception: () => PerceptionClient.create(),
           onAutoBrush: (radius) => toolbar?.showAutoBrush(radius),
           audio,
+          onBreathMode: (mode) => toolbar?.setBreathMode(mode),
         });
         perception = null;
         if (created === null) {

@@ -1,7 +1,7 @@
 import { HOLD_MS } from "../input/gestureFsm";
 import type { HandSlot } from "../input/handTracker";
 import { wipeRadius } from "../input/strokes";
-import { videoToMirror, type CoverCrop } from "../media/mirrorSpace";
+import { videoToMirror, type CoverCrop, type Vec2 } from "../media/mirrorSpace";
 import { FACE_LM, type FaceObs } from "../perception/landmarks";
 import type { BreathFeatures } from "../audio/features";
 import { h } from "./dom";
@@ -20,6 +20,7 @@ const DEBUG_FACE_POINTS = [
   FACE_LM.LEFT_EYE_OUTER,
   FACE_LM.RIGHT_EYE_OUTER,
 ];
+const LOCATION_CROSS_PX = 10;
 const METER_MARGIN_PX = 24;
 const METER_WIDTH_PX = 18;
 const METER_HEIGHT_FRACTION = 0.4;
@@ -66,6 +67,13 @@ export interface OverlayInput {
     level: number;
     features: BreathFeatures | null;
     floorDb: number | null;
+    mode: string;
+    /** Mouth-shape gate, 0..1. */
+    shape: number;
+    /** Where the fog stamp goes, mirror space. */
+    location: Vec2 | null;
+    mouthPos: Vec2 | null;
+    yaw: number;
   };
 }
 
@@ -181,6 +189,32 @@ export class Overlay {
     const x = W - METER_MARGIN_PX - METER_WIDTH_PX;
     const bottom = H * 0.5 + meterH / 2;
     ctx.save();
+    if (breath.mouthPos !== null) {
+      ctx.fillStyle = "rgb(255 90 90 / 0.9)";
+      ctx.beginPath();
+      ctx.arc(breath.mouthPos[0] * W, breath.mouthPos[1] * H, DEBUG_DOT_PX + 2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    if (breath.location !== null) {
+      const cx = breath.location[0] * W;
+      const cy = breath.location[1] * H;
+      ctx.strokeStyle = breath.on ? "rgb(120 255 160 / 0.9)" : "rgb(255 255 255 / 0.6)";
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(cx - LOCATION_CROSS_PX, cy);
+      ctx.lineTo(cx + LOCATION_CROSS_PX, cy);
+      ctx.moveTo(cx, cy - LOCATION_CROSS_PX);
+      ctx.lineTo(cx, cy + LOCATION_CROSS_PX);
+      ctx.stroke();
+    }
+    ctx.font = "12px ui-monospace, Consolas, monospace";
+    ctx.fillStyle = "rgb(255 255 255 / 0.9)";
+    ctx.textAlign = "right";
+    ctx.fillText(
+      `${breath.mode} v ${breath.shape.toFixed(2)} yaw ${breath.yaw.toFixed(2)}`,
+      W - METER_MARGIN_PX,
+      H * 0.5 - meterH / 2 - 10,
+    );
     ctx.strokeStyle = "rgb(255 255 255 / 0.6)";
     ctx.lineWidth = 1;
     ctx.strokeRect(x, bottom - meterH, METER_WIDTH_PX, meterH);

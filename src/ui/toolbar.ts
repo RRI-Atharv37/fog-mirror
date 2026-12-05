@@ -1,10 +1,18 @@
 import { saveSettings, type Settings } from "../app/settings";
+import type { BreathMode } from "../breath/breathFusion";
 import { h } from "./dom";
 
 const IDLE_HIDE_MS = 3000;
 const BRUSH_MIN = 0.01;
 const BRUSH_MAX = 0.06;
 const BRUSH_STEP = 0.002;
+
+const BREATH_BADGE: Record<BreathMode, string> = {
+  av: "Mic + face",
+  audioOnly: "Mic only",
+  visionOnly: "Lips only",
+  none: "No breath input",
+};
 
 export interface ToolbarHandlers {
   onScene(): void;
@@ -17,6 +25,7 @@ export class Toolbar {
   private hideTimer = 0;
   private readonly slider: HTMLInputElement;
   private readonly auto: HTMLInputElement;
+  private readonly badge: HTMLElement;
 
   constructor(parent: HTMLElement, settings: Settings, handlers: ToolbarHandlers) {
     const slider = h("input", {
@@ -43,6 +52,8 @@ export class Toolbar {
       brushChanged();
     });
     syncDisabled();
+    const badge = h("span", { class: "toolbar-badge", role: "status" }, BREATH_BADGE.none);
+    this.badge = badge;
     this.slider = slider;
     this.auto = auto;
 
@@ -59,6 +70,7 @@ export class Toolbar {
         h("label", { htmlFor: "toolbar-brush" }, "Brush"),
         slider,
         h("label", { htmlFor: "toolbar-auto" }, auto, "Auto"),
+        badge,
       ),
     );
     document.addEventListener("pointermove", this.wake);
@@ -68,6 +80,10 @@ export class Toolbar {
 
   showAutoBrush(radius: number): void {
     if (this.auto.checked) this.slider.value = String(radius);
+  }
+
+  setBreathMode(mode: BreathMode): void {
+    this.badge.textContent = BREATH_BADGE[mode];
   }
 
   private readonly wake = (): void => {
