@@ -32,7 +32,7 @@ function servePublicMediapipe(): Plugin {
         };
         const path = (req.url ?? "").split("?")[0] ?? "";
         if (
-          !path.startsWith("/mediapipe/vision/") ||
+          !(path.startsWith("/mediapipe/vision/") || path.startsWith("/mediapipe/audio/")) ||
           !path.endsWith(".js") ||
           path.includes("..")
         ) {

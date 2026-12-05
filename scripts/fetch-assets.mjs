@@ -2,9 +2,19 @@ import { copyFile, mkdir, rename, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const MODEL_DIR = "public/models/v1";
-const WASM_SRC_DIR = "node_modules/@mediapipe/tasks-vision/wasm";
-const WASM_DEST_DIR = "public/mediapipe/vision";
-const WASM_FILES = ["vision_wasm_module_internal.js", "vision_wasm_module_internal.wasm"];
+// Only the module variants are copied: the wasm is 23 MB and Cloudflare caps a file at 25 MiB.
+const WASM_SETS = [
+  {
+    src: "node_modules/@mediapipe/tasks-vision/wasm",
+    dest: "public/mediapipe/vision",
+    files: ["vision_wasm_module_internal.js", "vision_wasm_module_internal.wasm"],
+  },
+  {
+    src: "node_modules/@mediapipe/tasks-audio/wasm",
+    dest: "public/mediapipe/audio",
+    files: ["audio_wasm_module_internal.js", "audio_wasm_module_internal.wasm"],
+  },
+];
 
 const MODELS = [
   {
@@ -16,6 +26,11 @@ const MODELS = [
     name: "face_landmarker.task",
     url: "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task",
     expectedBytes: 3_758_596,
+  },
+  {
+    name: "yamnet.tflite",
+    url: "https://storage.googleapis.com/mediapipe-models/audio_classifier/yamnet/float32/latest/yamnet.tflite",
+    expectedBytes: 4_126_810,
   },
 ];
 
@@ -48,11 +63,13 @@ async function fetchModel({ name, url, expectedBytes }) {
 }
 
 await mkdir(MODEL_DIR, { recursive: true });
-await mkdir(WASM_DEST_DIR, { recursive: true });
 
 for (const model of MODELS) await fetchModel(model);
 
-for (const file of WASM_FILES) {
-  await copyFile(path.join(WASM_SRC_DIR, file), path.join(WASM_DEST_DIR, file));
-  console.log(`copy   ${file}`);
+for (const { src, dest, files } of WASM_SETS) {
+  await mkdir(dest, { recursive: true });
+  for (const file of files) {
+    await copyFile(path.join(src, file), path.join(dest, file));
+    console.log(`copy   ${file}`);
+  }
 }
