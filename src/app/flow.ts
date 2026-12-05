@@ -65,7 +65,11 @@ const MESSAGES = {
 } as const;
 
 function hasWebgl2(): boolean {
-  return document.createElement("canvas").getContext("webgl2") !== null;
+  const gl = document.createElement("canvas").getContext("webgl2");
+  if (gl === null) return false;
+  // Browsers cap live contexts, and an unreferenced one lingers until GC.
+  gl.getExtension("WEBGL_lose_context")?.loseContext();
+  return true;
 }
 
 function legalPageFromHash(): LegalPage | null {

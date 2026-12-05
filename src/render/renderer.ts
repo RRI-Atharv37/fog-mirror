@@ -33,6 +33,10 @@ export class Renderer {
   private height = 1;
   private pyramidLevels = MAX_PYRAMID_LEVELS;
   private pyramidBase: 0.5 | 0.25 = 0.5;
+  // The pyramid starts empty and is emptied again by every re-allocation.
+  private pyramidStale = true;
+  private builtCropX = Number.NaN;
+  private builtCropY = Number.NaN;
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl = gl;
@@ -47,16 +51,25 @@ export class Renderer {
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   }
 
-  uploadVideo(video: HTMLVideoElement): void {
-    if (video.readyState < HAVE_CURRENT_DATA) return;
+  /** Returns whether a frame was uploaded. */
+  uploadVideo(video: HTMLVideoElement): boolean {
+    if (video.readyState < HAVE_CURRENT_DATA) return false;
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.videoTex);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+    return true;
   }
 
-  render(state: RenderTarget, p: RenderParams): void {
+  render(state: RenderTarget, p: RenderParams, videoChanged: boolean): void {
     const gl = this.gl;
-    this.pyramid.build(this.videoTex, p.crop);
+    // A 30 fps camera on a 60 Hz display would otherwise rebuild an identical pyramid every other frame.
+    const cropChanged = p.crop.cropX !== this.builtCropX || p.crop.cropY !== this.builtCropY;
+    if (videoChanged || cropChanged || this.pyramidStale) {
+      this.pyramid.build(this.videoTex, p.crop);
+      this.builtCropX = p.crop.cropX;
+      this.builtCropY = p.crop.cropY;
+      this.pyramidStale = false;
+    }
 
     bindTarget(gl, null, this.width, this.height);
     const prog = this.compositeProgram;
@@ -83,12 +96,15 @@ export class Renderer {
     this.width = width;
     this.height = height;
     this.pyramid.resize(width, height, this.pyramidLevels, this.pyramidBase);
+    this.pyramidStale = true;
   }
 
   setPyramid(levels: number, baseScale: 0.5 | 0.25): void {
+    if (levels === this.pyramidLevels && baseScale === this.pyramidBase) return;
     this.pyramidLevels = levels;
     this.pyramidBase = baseScale;
     this.pyramid.resize(this.width, this.height, levels, baseScale);
+    this.pyramidStale = true;
   }
 
   dispose(): void {

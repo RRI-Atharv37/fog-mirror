@@ -36,6 +36,8 @@ import { loadSettings, saveSettings, type SceneId, type TierId } from "./setting
 const MAX_PIXEL_RATIO = 1.5;
 const MAX_LONG_SIDE_PX = 2560;
 const RESTORE_DELAY_MS = 1000;
+// A GPU process that keeps crashing may never fire webglcontextrestored.
+const RESTORE_TIMEOUT_MS = 5000;
 const DEBUG_FILL_FOG = 0.9;
 const START_TIER: TierId = "medium";
 const LOW_LIGHT_LUMA = 0.22;
@@ -236,6 +238,7 @@ export function createMirrorSession(opts: {
   let rafId = 0;
   let lost = false;
   let restoreTimer = 0;
+  let restoreTimeoutTimer = 0;
   // Without requestVideoFrameCallback every frame is uploaded, which is
   // wasteful for a 30 fps camera on a 60 Hz display but always correct.
   const hasFrameCallback = "requestVideoFrameCallback" in video;
@@ -445,9 +448,23 @@ export function createMirrorSession(opts: {
     sim?.resize(w, h, TIERS[tier]);
   }
 
+  // Zooming or moving the window to another monitor changes devicePixelRatio
+  // without changing the canvas CSS size, so the ResizeObserver stays silent.
+  // The query only matches the current ratio, so each change re-arms it.
+  let pixelRatioQuery: MediaQueryList | null = null;
+  function watchPixelRatio(): void {
+    pixelRatioQuery = window.matchMedia(`(resolution: ${window.devicePixelRatio}dppx)`);
+    pixelRatioQuery.addEventListener("change", onPixelRatioChange, { once: true });
+  }
+  function onPixelRatioChange(): void {
+    fitCanvas();
+    watchPixelRatio();
+  }
+
   // The sim keeps its state across a resize (it is resampled), so a tier
   // change never wipes the glass.
-  function applyTier(next: TierId): void {
+  function applyTier(next: TierId, force = false): void {
+    if (next === tier && !force) return;
     tier = next;
     const spec = TIERS[next];
     renderer?.setPyramid(spec.pyramidLevels, spec.pyramidBase);
@@ -481,10 +498,12 @@ export function createMirrorSession(opts: {
       if (next !== null) applyTier(next);
     }
     checkLowLight(now);
+    let videoChanged = false;
     if (!hasFrameCallback || newVideoFrame) {
-      renderer.uploadVideo(video);
+      videoChanged = renderer.uploadVideo(video);
       newVideoFrame = false;
     }
+    const crop = computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height);
     const spec = TIERS[tier];
     // Hidden tabs usually stop rAF anyway; this covers browsers that keep ticking.
     if (!document.hidden && client !== null && (!hasFrameCallback || freshForPerception)) {
@@ -549,7 +568,7 @@ export function createMirrorSession(opts: {
       brushRadii: radii,
       debug: isDebug(),
       face: tracker.lastFace,
-      crop: computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
+      crop,
       gesture: lastGesture,
     });
     pointer.emit(stamps, aspect);
@@ -583,22 +602,27 @@ export function createMirrorSession(opts: {
     const head = mouth.state?.headPos;
     if (head && faceFresh && spec.parallax && loadSettings().parallax) {
       parallax[0] = (head[0] - HEAD_REST[0]) * PARALLAX_GAIN;
-      parallax[1] = (head[1] - HEAD_REST[1]) * PARALLAX_GAIN;
+      // GL uv y points up while head y grows downward in mirror space.
+      parallax[1] = -(head[1] - HEAD_REST[1]) * PARALLAX_GAIN;
     } else {
       const keep = Math.exp(-dt / (PARALLAX_EASE_OUT_S / 3));
       parallax[0] *= keep;
       parallax[1] *= keep;
     }
-    renderer.render(sim.state, {
-      crop: computeCrop(video.videoWidth, video.videoHeight, canvas.width, canvas.height),
-      debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
-      baseline,
-      parallax: [parallax[0], parallax[1]],
-      droplets: spec.droplets && DROPLETS_ENABLED,
-      simSize: sim.size,
-      time: now / 1000,
-      encode: sim.encode,
-    });
+    renderer.render(
+      sim.state,
+      {
+        crop,
+        debugView: DEBUG_VIEWS[debugViewIndex] ?? "none",
+        baseline,
+        parallax: [parallax[0], parallax[1]],
+        droplets: spec.droplets && DROPLETS_ENABLED,
+        simSize: sim.size,
+        time: now / 1000,
+        encode: sim.encode,
+      },
+      videoChanged,
+    );
     if (scene === "shower" && spec.steam && steam !== null && loadSettings().steam) {
       steam.update(dt);
       steam.draw(aspect);
@@ -620,18 +644,34 @@ export function createMirrorSession(opts: {
     renderer = null;
     steam = null;
     sim = null;
+    rejectStillRequests();
     showHint("gl-lost", "Graphics reset, restoring...");
+    window.clearTimeout(restoreTimeoutTimer);
+    restoreTimeoutTimer = window.setTimeout(() => {
+      showHint("gl-lost", "Graphics couldn't be restored.", {
+        action: { label: "Reload", run: () => location.reload() },
+      });
+    }, RESTORE_TIMEOUT_MS);
     debugLog("webgl context lost");
   }
 
+  // A still waits for a rendered frame, which will not come after the session
+  // closes or the context is lost.
+  function rejectStillRequests(): void {
+    const waiting = stillRequests;
+    stillRequests = [];
+    for (const request of waiting) request.reject(new Error("Mirror closed"));
+  }
+
   function onContextRestored(): void {
+    window.clearTimeout(restoreTimeoutTimer);
     caps = detectCaps(gl);
     renderer = new Renderer(gl);
     steam = new SteamLayer(gl);
     sim = new Simulation(gl, caps);
     sim.setPreset(PRESETS[scene], true);
     if (caps.floatTargets === "rgba8") governor.setCeiling("medium");
-    applyTier(governor.current);
+    applyTier(governor.current, true);
     fitCanvas();
     newVideoFrame = true;
     lost = false;
@@ -684,7 +724,8 @@ export function createMirrorSession(opts: {
 
   const resizeObserver = new ResizeObserver(fitCanvas);
   resizeObserver.observe(canvas);
-  applyTier(tier);
+  watchPixelRatio();
+  applyTier(tier, true);
   fitCanvas();
   setAudio(opts.audio);
   rafId = requestAnimationFrame(frame);
@@ -759,12 +800,15 @@ export function createMirrorSession(opts: {
       hideHint("tracking-failed");
       cancelAnimationFrame(rafId);
       window.clearTimeout(restoreTimer);
+      window.clearTimeout(restoreTimeoutTimer);
       window.clearTimeout(kioskRetryTimer);
+      rejectStillRequests();
       if (hasFrameCallback) {
         video.cancelVideoFrameCallback(frameCallbackId);
         video.cancelVideoFrameCallback(perceptionCallbackId);
       }
       resizeObserver.disconnect();
+      pixelRatioQuery?.removeEventListener("change", onPixelRatioChange);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       for (const track of cameraTracks) track.removeEventListener("ended", onTrackEnded);
       hideHint("low-light");
@@ -780,6 +824,7 @@ export function createMirrorSession(opts: {
       steam = null;
       sim?.dispose();
       sim = null;
+      gl.getExtension("WEBGL_lose_context")?.loseContext();
     },
   };
 }
