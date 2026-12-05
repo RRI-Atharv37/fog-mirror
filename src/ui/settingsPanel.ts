@@ -14,6 +14,7 @@ export class SettingsPanel {
   private readonly el: HTMLElement;
   private readonly anchor: HTMLElement;
   private isOpen = false;
+  private readonly boxes: [keyof Settings, HTMLInputElement][] = [];
 
   constructor(
     anchor: HTMLElement,
@@ -47,6 +48,7 @@ export class SettingsPanel {
         checked: current[row.id] === true,
         on: { change: () => onChange({ [row.id]: box.checked }) },
       });
+      this.boxes.push([row.id, box]);
       return h("label", { class: "settings-row" }, box, row.label);
     });
     this.el = h(
@@ -60,6 +62,9 @@ export class SettingsPanel {
   open(): void {
     if (this.isOpen) return;
     this.isOpen = true;
+    // A switch can be reverted behind the panel's back (the ML detector failing to load).
+    const current = loadSettings();
+    for (const [id, box] of this.boxes) box.checked = current[id] === true;
     this.el.hidden = false;
     document.addEventListener("keydown", this.onKeyDown);
     document.addEventListener("pointerdown", this.onPointerDown);

@@ -107,6 +107,9 @@ export function startFlow(root: HTMLElement): void {
         ? `breath ${gpu.breath.mode} a ${gpu.breath.audio.toFixed(2)} b ${gpu.breath.combined.toFixed(2)} ${gpu.breath.on ? "on" : "off"}`
         : "breath -",
       gpu && audio ? `noise floor ${gpu.breath.noiseFloorDb.toFixed(1)} dB` : "noise floor -",
+      gpu && audio
+        ? `detector ${gpu.breath.detector} yamnet ${gpu.breath.yamnetMs.toFixed(1)} ms`
+        : "detector -",
       gpu?.breath.features
         ? `blow rms ${gpu.breath.features.rmsDb.toFixed(1)} low ${gpu.breath.features.lowRatio.toFixed(2)} flat ${gpu.breath.features.flatness.toFixed(2)} voice ${gpu.breath.features.voicing.toFixed(2)}`
         : "blow features -",
@@ -393,6 +396,7 @@ export function startFlow(root: HTMLElement): void {
               recordSupported: created.recorder.supported,
               onSetting: (patch) => {
                 if (patch.tierOverride !== undefined) created.setTierOverride(patch.tierOverride);
+                if (patch.mlBreath !== undefined) created.setMlBreath(patch.mlBreath);
               },
               settingsRows: SETTINGS_ROWS,
             });

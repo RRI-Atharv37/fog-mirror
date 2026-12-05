@@ -4,6 +4,7 @@ import { Timelapse } from "../capture/timelapse";
 import { createGl, detectCaps, type GpuCaps } from "../gl/context";
 import type { AudioPipeline } from "../breath/audioPipeline";
 import type { BlowScorer } from "../breath/blowScore";
+import { MlBreathDetector } from "../breath/mlBreath";
 import { BreathFusion, type BreathMode } from "../breath/breathFusion";
 import { MouthTracker } from "../breath/mouth";
 import type { BreathFeatures } from "../audio/features";
@@ -30,7 +31,7 @@ import { debugLog, isDebug } from "./debug";
 import { FrameClock, type FrameStats } from "./frameClock";
 import { TierGovernor, TIERS } from "./qualityTiers";
 import { IdleReset } from "./kiosk";
-import { loadSettings, type SceneId, type TierId } from "./settings";
+import { loadSettings, saveSettings, type SceneId, type TierId } from "./settings";
 
 const MAX_PIXEL_RATIO = 1.5;
 const MAX_LONG_SIDE_PX = 2560;
@@ -57,6 +58,7 @@ const PARALLAX_EASE_OUT_S = 0.5;
 const DROPLETS_ENABLED = new URLSearchParams(location.search).get("droplets") !== "0";
 // A face frame arrives every few perception frames; this bridges the gaps.
 const KIOSK_PRESENT_GRACE_MS = 1000;
+const ML_FAILED_HINT_MS = 6000;
 const DEBUG_VIEWS: DebugView[] = ["none", "fog", "water", "oil"];
 
 /** Rows of the toolbar settings panel; later sprints add theirs here. */
@@ -64,6 +66,7 @@ export const SETTINGS_ROWS: SettingsRow[] = [
   { id: "parallax", label: "Parallax", kind: "switch" },
   { id: "steam", label: "Steam", kind: "switch" },
   { id: "gestureReactions", label: "Drawing reactions", kind: "switch" },
+  { id: "mlBreath", label: "ML breath detector", kind: "switch" },
   {
     id: "tierOverride",
     label: "Quality",
@@ -92,6 +95,8 @@ export interface BreathStats {
   on: boolean;
   noiseFloorDb: number;
   features: BreathFeatures | null;
+  detector: "handcrafted" | "yamnet";
+  yamnetMs: number;
 }
 
 export interface MirrorStats extends FrameStats {
@@ -120,6 +125,8 @@ export interface MirrorSession {
   setTierOverride(tier: TierId | null): void;
   cleanGlass(): void;
   setBrush(size: number, auto: boolean): void;
+  /** Loads the YAMNet detector on first use; on failure shows a hint and reverts the setting. */
+  setMlBreath(on: boolean): void;
   getStats(): MirrorStats;
   /** Midpoint between the eyes in mirror space, or null while no face has been seen. */
   headPos(): Vec2 | null;
@@ -191,6 +198,8 @@ export function createMirrorSession(opts: {
       opts.audio?.scorer.push(f, t);
     };
   }
+  let ml: MlBreathDetector | null = null;
+  let mlLoading = false;
   let fogAllUntil = 0;
   const parallax: Vec2 = [0, 0];
   let reportedAutoBrush = 0;
@@ -252,6 +261,37 @@ export function createMirrorSession(opts: {
       hz: hz > 0 ? smooth(prev?.hz, hz) : (prev?.hz ?? 0),
       latencyMs: smooth(prev?.latencyMs, arrival - r.t),
     };
+  }
+
+  function setMlBreath(on: boolean): void {
+    if (!on) {
+      ml?.dispose();
+      ml = null;
+      return;
+    }
+    if (opts.audio === null || ml !== null || mlLoading) return;
+    mlLoading = true;
+    showHint("ml-loading", "Loading the ML breath detector...");
+    MlBreathDetector.create(opts.audio.pipeline).then(
+      (detector) => {
+        mlLoading = false;
+        hideHint("ml-loading");
+        // The user may have switched it off, or left, while the model loaded.
+        if (disposed || !loadSettings().mlBreath) detector.dispose();
+        else ml = detector;
+      },
+      (err: unknown) => {
+        mlLoading = false;
+        hideHint("ml-loading");
+        debugLog("ml breath detector failed", err);
+        saveSettings({ mlBreath: false });
+        showHint(
+          "ml-failed",
+          "The ML breath detector couldn't load, so the built-in one is used.",
+          { durationMs: ML_FAILED_HINT_MS },
+        );
+      },
+    );
   }
 
   function showTrackingFailed(): void {
@@ -390,7 +430,11 @@ export function createMirrorSession(opts: {
       opts.onAutoBrush(primaryRadius);
     }
     const faceFresh = mouth.lastSeen > 0 && now - mouth.lastSeen < FACE_FRESH_MS;
-    fusion.update(now, scorer?.likelihood ?? null, mouth.state, faceFresh);
+    if (ml !== null && scorer !== null && lastFeatures !== null) {
+      ml.update(lastFeatures.rmsDb, scorer.calibration.noiseFloorDb, now);
+    }
+    const audioLikelihood = ml !== null ? ml.likelihood : (scorer?.likelihood ?? null);
+    fusion.update(now, audioLikelihood, mouth.state, faceFresh);
     fusion.emit(stamps, dt);
     if (fusion.mode !== reportedMode && now - modeReportedAt >= BREATH_MODE_REPORT_MS) {
       reportedMode = fusion.mode;
@@ -550,6 +594,7 @@ export function createMirrorSession(opts: {
   resizeObserver.observe(canvas);
   applyTier(tier);
   fitCanvas();
+  if (initial.mlBreath) setMlBreath(true);
   rafId = requestAnimationFrame(frame);
 
   return {
@@ -563,11 +608,13 @@ export function createMirrorSession(opts: {
     getStats: () => ({
       breath: {
         mode: fusion.mode,
-        audio: scorer?.likelihood ?? 0,
+        audio: ml !== null ? ml.likelihood : (scorer?.likelihood ?? 0),
         combined: fusion.strength,
         on: fusion.active,
         noiseFloorDb: scorer?.calibration.noiseFloorDb ?? 0,
         features: lastFeatures,
+        detector: ml !== null ? "yamnet" : "handcrafted",
+        yamnetMs: ml?.lastClassifyMs ?? 0,
       },
       ...clock.stats(),
       perception: perceptionStats,
@@ -602,12 +649,16 @@ export function createMirrorSession(opts: {
       brush.size = size;
       brush.auto = auto;
     },
+    setMlBreath,
     cleanGlass() {
       cleanRequested = true;
     },
     dispose() {
       disposed = true;
       if (opts.audio) opts.audio.pipeline.onFeatures = () => {};
+      ml?.dispose();
+      ml = null;
+      hideHint("ml-loading");
       client?.dispose();
       client = null;
       overlay.dispose();
