@@ -1,8 +1,11 @@
+import { BlowScorer, type Calibration } from "../breath/blowScore";
+import { AudioPipeline } from "../breath/audioPipeline";
 import { CameraError, openCamera, type CameraHandle } from "../media/camera";
 import { openMicrophone, type MicResult } from "../media/microphone";
 import { h } from "../ui/dom";
 import { showHint } from "../ui/hints";
 import { PerfHud } from "../ui/perfHud";
+import { renderCalibration } from "../ui/screens/calibration";
 import { renderFatal } from "../ui/screens/fatal";
 import { renderLanding } from "../ui/screens/landing";
 import { renderLegal, type LegalPage } from "../ui/screens/legal";
@@ -23,11 +26,16 @@ type FlowState =
   | "noWebgl"
   | "requestMic"
   | "sceneSelect"
+  | "calibrating"
   | "mirror";
 
 const LEGAL_PAGES: readonly LegalPage[] = ["privacy", "cookies", "terms", "credits"];
 const MIC_HINT_MS = 8000;
 const HUD_PERIOD_MS = 250;
+const BLOW_TEST_MIN_LIKELIHOOD = 0.3;
+const WEAK_MIC_OFFSET_STEP_DB = 4;
+const MIN_LEVEL_OFFSET_DB = 4;
+const NOISY_FLOOR_DB = -35;
 
 const MESSAGES = {
   noWebgl:
@@ -37,6 +45,8 @@ const MESSAGES = {
   noCamera: "No camera found. Connect one and press Retry.",
   cameraBusy: "Your camera is in use by another app. Close it and press Retry.",
   micDenied: "Microphone off: purse your lips and hold to fog the glass.",
+  micWeak: "Try blowing closer to your laptop's microphone.",
+  noisy: "It's noisy here, so breath detection may misfire.",
   micFiltered: "Your browser is filtering the microphone, so breath detection may be weaker.",
 } as const;
 
@@ -59,6 +69,7 @@ export function startFlow(root: HTMLElement): void {
   let session: MirrorSession | null = null;
   let mic: MicResult | null = null;
   let micDenied = false;
+  let audio: { pipeline: AudioPipeline; scorer: BlowScorer } | null = null;
   let cameraFailureName = "";
   let cleanupScreen: (() => void) | null = null;
   let cleanupLegal: (() => void) | null = null;
@@ -83,6 +94,10 @@ export function startFlow(root: HTMLElement): void {
       gpu ? `canvas ${gpu.canvasW}x${gpu.canvasH}` : "canvas -",
       gpu ? `sim ${gpu.simW}x${gpu.simH}` : "sim -",
       gpu ? `scene ${gpu.scene}` : "scene -",
+      gpu
+        ? `breath ${gpu.breath.mode} a ${gpu.breath.audio.toFixed(2)} b ${gpu.breath.combined.toFixed(2)} ${gpu.breath.on ? "on" : "off"}`
+        : "breath -",
+      gpu && audio ? `noise floor ${gpu.breath.noiseFloorDb.toFixed(1)} dB` : "noise floor -",
       gpu ? `brush ${gpu.brushLabel} ${gpu.brushRadius.toFixed(3)}` : "brush -",
       gpu ? `steps/frame ${gpu.stepsPerFrame}` : "steps/frame -",
       gpu ? `sim format ${gpu.simFormat}` : "sim format -",
@@ -136,6 +151,22 @@ export function startFlow(root: HTMLElement): void {
     else if (mic && mic.ignoredConstraints.length > 0) {
       showHint("mic", MESSAGES.micFiltered, { durationMs: MIC_HINT_MS });
     }
+  }
+
+  // A weak blow test lowers the level threshold; a loud room only warns.
+  function applyBlowTest(c: Calibration, peak: number | null): Calibration {
+    let result = c;
+    if (peak !== null && peak < BLOW_TEST_MIN_LIKELIHOOD) {
+      showHint("mic-weak", MESSAGES.micWeak, { durationMs: MIC_HINT_MS });
+      result = {
+        ...c,
+        levelOffsetDb: Math.max(MIN_LEVEL_OFFSET_DB, c.levelOffsetDb - WEAK_MIC_OFFSET_STEP_DB),
+      };
+    }
+    if (c.noiseFloorDb > NOISY_FLOOR_DB) {
+      showHint("noisy", MESSAGES.noisy, { durationMs: MIC_HINT_MS });
+    }
+    return result;
   }
 
   function closeSceneOverlay(): void {
@@ -212,9 +243,29 @@ export function startFlow(root: HTMLElement): void {
         perception.catch(debugLog);
         cleanupScreen = renderSceneSelect(screenHost, (scene) => {
           saveSettings({ scene });
-          go("mirror");
+          go(mic ? "calibrating" : "mirror");
         });
         break;
+      case "calibrating": {
+        const stream = mic?.stream;
+        if (!stream) {
+          go("mirror");
+          break;
+        }
+        AudioPipeline.create(stream).then(
+          (pipeline) => {
+            cleanupScreen = renderCalibration(screenHost, pipeline, (c, peak) => {
+              audio = { pipeline, scorer: new BlowScorer(applyBlowTest(c, peak)) };
+              go("mirror");
+            });
+          },
+          (err: unknown) => {
+            debugLog("audio pipeline failed", err);
+            go("mirror");
+          },
+        );
+        break;
+      }
       case "mirror": {
         if (!camera) {
           go("requestCamera");
@@ -229,6 +280,7 @@ export function startFlow(root: HTMLElement): void {
           perception: perception ?? PerceptionClient.create(),
           startPerception: () => PerceptionClient.create(),
           onAutoBrush: (radius) => toolbar?.showAutoBrush(radius),
+          audio,
         });
         perception = null;
         if (created === null) {
@@ -246,6 +298,8 @@ export function startFlow(root: HTMLElement): void {
           toolbar?.dispose();
           toolbar = null;
           created.dispose();
+          audio?.pipeline.dispose();
+          audio = null;
           canvas.remove();
           session = null;
         };

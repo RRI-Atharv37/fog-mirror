@@ -130,6 +130,20 @@ video.camera-source {
   font-size: 0.9rem;
 }
 
+.meter {
+  width: min(24rem, 80vw);
+  height: 0.75rem;
+  border: 1px solid currentcolor;
+  border-radius: 0.4rem;
+  overflow: hidden;
+}
+
+.meter-fill {
+  width: 0;
+  height: 100%;
+  background: currentcolor;
+}
+
 .scene-cards {
   display: flex;
   flex-wrap: wrap;
