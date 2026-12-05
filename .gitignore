@@ -1,0 +1,14 @@
+node_modules/
+dist/
+public/models/
+public/mediapipe/
+eval/breath/clips/
+.project/
+CLAUDE.md
+*.local
+.env*
+*.webm
+*.mp4
+*.mov
+.DS_Store
+Thumbs.db

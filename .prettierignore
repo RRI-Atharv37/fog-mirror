@@ -1,0 +1,7 @@
+dist
+public/mediapipe
+public/models
+package-lock.json
+.project
+CLAUDE.md
+legal
