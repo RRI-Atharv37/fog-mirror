@@ -108,11 +108,14 @@ export class PingPong {
     [this.a, this.b] = [this.b, this.a];
   }
 
-  // Contents are not carried over; the simulation resamples its own state.
-  resize(width: number, height: number): void {
-    this.dispose();
+  // Returns the old read target so the caller can resample it; the caller
+  // must dispose it.
+  resize(width: number, height: number): RenderTarget {
+    const old = this.a;
+    disposeTarget(this.gl, this.b);
     this.a = createTarget(this.gl, width, height, this.format, this.filter);
     this.b = createTarget(this.gl, width, height, this.format, this.filter);
+    return old;
   }
 
   dispose(): void {
