@@ -18,6 +18,8 @@ export interface RenderParams {
   debugView: DebugView;
   baseline: boolean;
   parallax: Vec2;
+  droplets: boolean;
+  simSize: { width: number; height: number };
   time: number;
   encode: [number, number, number, number];
 }
@@ -67,6 +69,8 @@ export class Renderer {
     prog.set4f("uEncode", ...p.encode);
     prog.set2f("uParallax", p.parallax[0], p.parallax[1]);
     prog.set1i("uDebugView", DEBUG_VIEW_INDEX[p.debugView]);
+    prog.set2f("uSimRes", p.simSize.width, p.simSize.height);
+    prog.set1i("uDroplets", p.droplets ? 1 : 0);
     prog.set1i("uBaseline", p.baseline ? 1 : 0);
     prog.set2f("uRes", this.width, this.height);
     drawFullscreen(gl);

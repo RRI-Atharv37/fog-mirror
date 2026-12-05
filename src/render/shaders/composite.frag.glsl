@@ -14,6 +14,8 @@ uniform vec2 uParallax;
 uniform int uDebugView;
 uniform int uBaseline;
 uniform vec2 uRes;
+uniform vec2 uSimRes;
+uniform int uDroplets;
 
 in vec2 vUv;
 out vec4 outColor;
@@ -29,6 +31,9 @@ const float MICRO_OFFSET = 0.002;
 const float BASELINE_THRESHOLD = 0.3;
 const float FOG_MAX = 1.2;
 const float WATER_MAX = 3.0;
+const float LENS_STRENGTH = 0.035;
+const float GRADIENT_GAIN = 0.02;
+const vec3 LIGHT_DIR = vec3(-0.4, 0.6, 1.0);
 
 // Same mapping as video.frag.glsl: x flip is the mirroring, y flip matches
 // the top-down upload.
@@ -54,6 +59,22 @@ vec3 tent(sampler2D level, vec2 uv) {
 
 vec3 ramp(float x) {
   return mix(vec3(0.05, 0.1, 0.4), vec3(1.0), clamp(x, 0.0, 1.0));
+}
+
+float waterAt(vec2 uv) {
+  return texture(uState, uv).g / uEncode.g;
+}
+
+// 3x3 tent of decoded water; smooths the texel grid so drops read as round.
+float blurredWater(vec2 uv, vec2 texel) {
+  float sum = 0.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      float w = (2.0 - abs(float(i))) * (2.0 - abs(float(j)));
+      sum += w * waterAt(uv + vec2(float(i), float(j)) * texel);
+    }
+  }
+  return sum / 16.0;
 }
 
 void main() {
@@ -85,6 +106,24 @@ void main() {
   scat += AMBIENT * LIFT * f;
   scat += (grainN - 0.5) * GRAIN_AMOUNT * f;
   vec3 col = mix(sharp, scat, f);
+
+  if (uDroplets == 1) {
+    vec2 texel = 1.0 / uSimRes;
+    float hc = smoothstep(0.08, 0.8, blurredWater(vUv, texel));
+    float hx = smoothstep(0.08, 0.8, blurredWater(vUv + vec2(texel.x, 0.0), texel))
+      - smoothstep(0.08, 0.8, blurredWater(vUv - vec2(texel.x, 0.0), texel));
+    float hy = smoothstep(0.08, 0.8, blurredWater(vUv + vec2(0.0, texel.y), texel))
+      - smoothstep(0.08, 0.8, blurredWater(vUv - vec2(0.0, texel.y), texel));
+    // Central differences on the state texture: dFdx would show 2x2 quad steps.
+    vec2 g = vec2(hx, hy) * uSimRes * GRADIENT_GAIN;
+    vec3 nrm = normalize(vec3(-g, 1.0));
+    float drop = smoothstep(0.15, 0.4, hc);
+    // A bead is a lens: the sampled offset inverts and magnifies the scene.
+    vec3 refr = sampleVideo(refl - nrm.xy * LENS_STRENGTH * hc);
+    float spec = pow(max(dot(nrm, normalize(LIGHT_DIR)), 0.0), 40.0) * 0.6;
+    col = mix(col, refr * 0.92 + spec, drop);
+    col *= 1.0 - 0.35 * smoothstep(0.1, 0.3, length(g));
+  }
 
   if (uBaseline == 1) {
     col = mix(sharp, tent(uLevel2, refl), step(BASELINE_THRESHOLD, st.r));
