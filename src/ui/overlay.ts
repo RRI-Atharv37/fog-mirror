@@ -3,6 +3,7 @@ import type { HandSlot } from "../input/handTracker";
 import { wipeRadius } from "../input/strokes";
 import { videoToMirror, type CoverCrop } from "../media/mirrorSpace";
 import { FACE_LM, type FaceObs } from "../perception/landmarks";
+import type { BreathFeatures } from "../audio/features";
 import { h } from "./dom";
 
 const IDLE_RING_PX = 1.5;
@@ -19,6 +20,16 @@ const DEBUG_FACE_POINTS = [
   FACE_LM.LEFT_EYE_OUTER,
   FACE_LM.RIGHT_EYE_OUTER,
 ];
+const METER_MARGIN_PX = 24;
+const METER_WIDTH_PX = 18;
+const METER_HEIGHT_FRACTION = 0.4;
+const METER_ON_LINE = 0.35;
+const METER_OFF_LINE = 0.2;
+const SPECTRUM_HEIGHT_PX = 48;
+const SPECTRUM_BAR_PX = 5;
+// Band powers are plotted over this dB range (relative to full scale).
+const SPECTRUM_MIN_DB = -60;
+const SPECTRUM_MAX_DB = 60;
 const BONES: [number, number][] = [
   [0, 1],
   [1, 2],
@@ -50,6 +61,12 @@ export interface OverlayInput {
   debug: boolean;
   face: FaceObs | null;
   crop: CoverCrop;
+  breath: {
+    on: boolean;
+    level: number;
+    features: BreathFeatures | null;
+    floorDb: number | null;
+  };
 }
 
 export class Overlay {
@@ -82,6 +99,7 @@ export class Overlay {
       if (input.debug && slot.present) this.drawHandDebug(slot, W, H);
     }
     if (input.debug && input.face !== null) this.drawFaceDebug(input.face, input.crop, W, H);
+    if (input.debug) this.drawBreathDebug(input.breath, W, H);
   }
 
   dispose(): void {
@@ -153,6 +171,58 @@ export class Overlay {
         (lm[0] ?? 0) * W + 12,
         (lm[1] ?? 0) * H + 18,
       );
+    }
+    ctx.restore();
+  }
+
+  private drawBreathDebug(breath: OverlayInput["breath"], W: number, H: number): void {
+    const { ctx } = this;
+    const meterH = H * METER_HEIGHT_FRACTION;
+    const x = W - METER_MARGIN_PX - METER_WIDTH_PX;
+    const bottom = H * 0.5 + meterH / 2;
+    ctx.save();
+    ctx.strokeStyle = "rgb(255 255 255 / 0.6)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, bottom - meterH, METER_WIDTH_PX, meterH);
+    ctx.fillStyle = breath.on ? "rgb(120 255 160 / 0.9)" : "rgb(200 200 200 / 0.7)";
+    const fill = Math.min(1, Math.max(0, breath.level)) * meterH;
+    ctx.fillRect(x, bottom - fill, METER_WIDTH_PX, fill);
+    ctx.strokeStyle = "rgb(255 190 90 / 0.9)";
+    for (const line of [METER_ON_LINE, METER_OFF_LINE]) {
+      const y = bottom - line * meterH;
+      ctx.beginPath();
+      ctx.moveTo(x - 4, y);
+      ctx.lineTo(x + METER_WIDTH_PX + 4, y);
+      ctx.stroke();
+    }
+    const f = breath.features;
+    if (f !== null) {
+      ctx.font = "12px ui-monospace, Consolas, monospace";
+      ctx.fillStyle = "rgb(255 255 255 / 0.9)";
+      ctx.textAlign = "right";
+      const textX = W - METER_MARGIN_PX;
+      const floor = breath.floorDb === null ? "-" : breath.floorDb.toFixed(1);
+      ctx.fillText(`rms ${f.rmsDb.toFixed(1)} dB (floor ${floor})`, textX, bottom + 18);
+      ctx.fillText(
+        `low ${f.lowRatio.toFixed(2)} flat ${f.flatness.toFixed(2)} voice ${f.voicing.toFixed(2)}`,
+        textX,
+        bottom + 34,
+      );
+      const base = bottom + 40 + SPECTRUM_HEIGHT_PX;
+      ctx.fillStyle = "rgb(120 200 255 / 0.8)";
+      const left = textX - f.bands.length * SPECTRUM_BAR_PX;
+      f.bands.forEach((db, i) => {
+        const t = Math.min(
+          1,
+          Math.max(0, (db - SPECTRUM_MIN_DB) / (SPECTRUM_MAX_DB - SPECTRUM_MIN_DB)),
+        );
+        ctx.fillRect(
+          left + i * SPECTRUM_BAR_PX,
+          base - t * SPECTRUM_HEIGHT_PX,
+          SPECTRUM_BAR_PX - 1,
+          t * SPECTRUM_HEIGHT_PX,
+        );
+      });
     }
     ctx.restore();
   }
