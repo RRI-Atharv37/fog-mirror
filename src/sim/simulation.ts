@@ -23,6 +23,7 @@ const STEP_S = 1 / 60;
 // rounded away; the dither covers what is left.
 const STEP_S_RGBA8 = 0.05;
 const MAX_STEPS_PER_FRAME = 3;
+const STEP_COUNT_WRAP = 4096;
 
 export interface SimGlobals {
   fogAllRate: number;
@@ -41,6 +42,8 @@ export class Simulation {
   private accumulatorS = 0;
   private timeS = 0;
   private cleanPending = false;
+  private droplets = true;
+  private stepCount = 0;
   private lastSteps = 0;
   readonly format: GpuCaps["floatTargets"];
   private readonly encodeValue: [number, number, number, number];
@@ -109,6 +112,10 @@ export class Simulation {
     if (refill) this.fill(preset.initialFog);
   }
 
+  setDroplets(on: boolean): void {
+    this.droplets = on;
+  }
+
   fill(fog: number): void {
     const gl = this.gl;
     bindTarget(gl, this.pingPong.write);
@@ -175,6 +182,12 @@ export class Simulation {
     program.set1f("uP_waterEvap", p.waterEvap);
     program.set1f("uP_runThreshold", p.runThreshold);
     program.set1f("uP_wetDecay", p.wetDecay);
+    program.set1f("uP_residual", p.residual);
+    program.set1f("uP_dripMoveChance", p.dripMoveChance);
+    program.set1i("uDroplets", this.droplets ? 1 : 0);
+    // Wrapped so the hash input keeps float precision in long sessions.
+    this.stepCount = (this.stepCount + 1) % STEP_COUNT_WRAP;
+    program.set1f("uStep", this.stepCount);
     drawFullscreen(gl);
     this.pingPong.swap();
     this.cleanPending = false;
