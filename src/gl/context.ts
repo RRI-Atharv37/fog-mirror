@@ -39,8 +39,11 @@ export function detectCaps(gl: WebGL2RenderingContext): GpuCaps {
   const info = gl.getExtension("WEBGL_debug_renderer_info");
   // Firefox may hide the real name and return a generic string.
   const renderer = String(gl.getParameter(info ? info.UNMASKED_RENDERER_WEBGL : gl.RENDERER));
+  // ?rgba8=1 exercises the 8-bit fallback on hardware that has float targets.
+  const forceRgba8 = new URLSearchParams(location.search).get("rgba8") === "1";
   return {
-    floatTargets: (hasFloat || hasHalf) && canRenderToHalfFloat(gl) ? "rgba16f" : "rgba8",
+    floatTargets:
+      !forceRgba8 && (hasFloat || hasHalf) && canRenderToHalfFloat(gl) ? "rgba16f" : "rgba8",
     maxTextureSize: gl.getParameter(gl.MAX_TEXTURE_SIZE) as number,
     renderer,
   };
