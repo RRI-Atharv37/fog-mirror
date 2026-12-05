@@ -8,13 +8,15 @@ Fog Mirror is a web page that turns your webcam into a foggy bathroom mirror you
 
 - **Camera.** Needed for the mirror. Each video frame is used inside your browser to show the mirror and to find your hands and face (to see where you write and where your mouth is). Frames are kept in memory only while they are being used and are replaced by the next frame.
 - **Microphone (optional).** Used to detect when you blow or breathe on the glass. Short slices of sound (about 1/50 of a second, or about 1 second if you turn on the "ML breath detector") are analysed in your browser and then discarded. You can say no to the microphone and still use the app.
-- **Hand and face tracking.** Done with Google's MediaPipe models, which we host ourselves and which run entirely in your browser. No images, landmarks or measurements leave your device.
+- **Hand and face tracking.** Done with Google's MediaPipe models, which we host ourselves and which run entirely in your browser. No images, landmarks or measurements leave your device. The tracking library includes a feature that sends usage statistics to Google; the app blocks it, so nothing is sent.
 
 We do not record, store, upload, sell or share your camera images or sound. We have no server that receives them.
 
 ## Captures and recordings
 
 When you press Capture, Record or Export, the image or video is created in your browser and downloaded to your device. It is never uploaded. What you do with the downloaded file is up to you.
+
+If you start a time-lapse, the app keeps small still images of the mirror in your browser's memory until you start a new one, leave the mirror or close the page. They are never uploaded.
 
 ## What is stored in your browser
 
