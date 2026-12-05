@@ -44,6 +44,7 @@ export class Simulation {
   private cleanPending = false;
   private droplets = true;
   private stepCount = 0;
+  private stampPassCount = 0;
   private lastSteps = 0;
   readonly format: GpuCaps["floatTargets"];
   private readonly encodeValue: [number, number, number, number];
@@ -82,9 +83,9 @@ export class Simulation {
   }
 
   resize(canvasW: number, canvasH: number, size: SimSize): void {
-    const longSide = Math.min(
-      Math.round(Math.max(canvasW, canvasH) * size.simScale),
-      size.simMaxLong,
+    const longSide = Math.max(
+      1,
+      Math.min(Math.round(Math.max(canvasW, canvasH) * size.simScale), size.simMaxLong),
     );
     const shortSide = Math.max(
       1,
@@ -94,9 +95,9 @@ export class Simulation {
     const w = landscape ? longSide : shortSide;
     const h = landscape ? shortSide : longSide;
     if (w === this.width && h === this.height) return;
+    const old = this.pingPong.resize(w, h);
     this.width = w;
     this.height = h;
-    const old = this.pingPong.resize(w, h);
     const gl = this.gl;
     bindTarget(gl, this.pingPong.write);
     this.resampleProgram.use();
@@ -141,6 +142,8 @@ export class Simulation {
       program.set1f("uDt", frameDt);
       program.set1f("uAspect", aspect);
       program.set1i("uDither", this.dither);
+      this.stampPassCount = (this.stampPassCount + 1) % STEP_COUNT_WRAP;
+      program.set1f("uStep", this.stampPassCount);
       drawFullscreen(gl);
       this.pingPong.swap();
     }

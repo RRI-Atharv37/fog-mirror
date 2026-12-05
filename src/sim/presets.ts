@@ -15,7 +15,8 @@ export interface ScenePreset {
   initialFog: number;
 }
 
-// Rates are per second; diffusion is a per-step fraction (must stay <= 0.25).
+// Rates are per second; diffusion is the per-step fraction at 60 Hz on a
+// 540-texel short side, rescaled in the shader for other step lengths and sizes.
 export const PRESETS: Record<SceneId, ScenePreset> = {
   breath: {
     diffusion: 0.18,

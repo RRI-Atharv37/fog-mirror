@@ -111,10 +111,20 @@ export class PingPong {
   // Returns the old read target so the caller can resample it; the caller
   // must dispose it.
   resize(width: number, height: number): RenderTarget {
+    // Both new targets exist before anything is released, so a throw leaves the
+    // old pair intact and usable.
+    const nextA = createTarget(this.gl, width, height, this.format, this.filter);
+    let nextB: RenderTarget;
+    try {
+      nextB = createTarget(this.gl, width, height, this.format, this.filter);
+    } catch (err) {
+      disposeTarget(this.gl, nextA);
+      throw err;
+    }
     const old = this.a;
     disposeTarget(this.gl, this.b);
-    this.a = createTarget(this.gl, width, height, this.format, this.filter);
-    this.b = createTarget(this.gl, width, height, this.format, this.filter);
+    this.a = nextA;
+    this.b = nextB;
     return old;
   }
 

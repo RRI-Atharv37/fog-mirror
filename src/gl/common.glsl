@@ -58,3 +58,11 @@ float bayer4(vec2 fragCoord) {
   ivec2 p = ivec2(mod(fragCoord, 4.0));
   return BAYER4[p.y * 4 + p.x];
 }
+
+// Shifting the Bayer pattern each step makes every texel cycle through all 16 offsets,
+// so rounding is unbiased over time instead of stalling in fixed texels. The offsets
+// span +-0.47 LSB with zero mean and never sit on a rounding tie.
+float dither8(vec2 fragCoord, float stepIndex) {
+  vec2 shift = vec2(mod(stepIndex, 4.0), mod(floor(stepIndex / 4.0), 4.0));
+  return ((bayer4(fragCoord + shift) + 0.5) / 16.0 - 0.5) / 255.0;
+}
